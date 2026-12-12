@@ -148,7 +148,11 @@ export class RunReplayPlayer {
     this.updateError=true;
     if(this.movie){this.button('live').title=`Update failed: ${error.message} Click Live to retry.`;this.updateBuffer();this.bufferStatus.hidden=false;return;}
     this.pause();this.busy=false;this.notice.hidden=false;this.notice.classList.add('replay-error');this.notice.querySelector('span').textContent=`${error.message} Click Live to retry.`;
-    if(this.mode==='ascii'&&this.run?.display?.level){this.ascii.textContent=this.run.display.level;this.ascii.style.fontSize='7px';}
+    if(this.mode==='ascii'&&this.run?.display?.level){
+      const pre=document.createElement('pre');
+      pre.textContent=this.run.display.level;
+      this.ascii.replaceChildren(pre);this.fitAscii();
+    }
   }
   draw(time){
     if(!this.movie)return;let location=this.locate(this.movie,time);this.time=location.time;

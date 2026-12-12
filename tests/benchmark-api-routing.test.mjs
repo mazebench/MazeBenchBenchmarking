@@ -2,6 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runCardValues } from '../benchmarking/ui/run-library.mjs';
 
+test('offline replay keeps the last ASCII observation in a fitted preformatted grid', async t => {
+  const { window, location, document } = globalThis;
+  t.after(() => Object.assign(globalThis, { window, location, document }));
+  globalThis.window = { fetch };
+  globalThis.location = { hostname: 'localhost' };
+  globalThis.document = { createElement: tag => ({ tag }) };
+  const { RunReplayPlayer } = await import('../benchmarking/ui/replay-player.mjs');
+  const level = '  A   W \nW      W\n        ';
+  const ascii = { style: {}, replaceChildren(child) { this.child = child; } };
+  const player = Object.assign(Object.create(RunReplayPlayer.prototype), {
+    mode: 'ascii', ascii, run: { display: { level } }, pause() {},
+    stage: { clientWidth: 840, clientHeight: 650 },
+    notice: { classList: { add() {} }, querySelector: () => ({}) },
+  });
+  player.fail(new Error('Offline'));
+  assert.deepEqual(ascii.child, { tag: 'pre', textContent: level });
+  const initialSize = parseFloat(ascii.style.fontSize);
+  player.stage.clientHeight = 340;
+  player.fitAscii();
+  assert.ok(parseFloat(ascii.style.fontSize) < initialSize);
+});
+
 test('context and thinking charts use independently upgradeable report readers with owner fallback', async t => {
   const previousWindow = globalThis.window, previousLocation = globalThis.location;
   t.after(() => { globalThis.window = previousWindow; globalThis.location = previousLocation; });
