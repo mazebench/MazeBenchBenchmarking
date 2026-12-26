@@ -1,4 +1,13 @@
 .room-moves-panel { min-width: 0; padding-top: 4px; padding-bottom: 4px; }
+.room-grid button:disabled { opacity: 1; background: #323237; cursor: default; }
+.room-grid button.is-visited:disabled { background: #6f747d; }
+.room-grid button:enabled { background: #a688ff; cursor: pointer; }
+.room-grid button:enabled:hover, .room-grid button:focus-visible { background: #ddccff; }
+.room-grid button.is-current { box-shadow: 0 0 0 2px #8bd5ff; }
+.portal-status, .portal-help, .portal-preview { font-size: 12px; line-height: 1.4; }
+.portal-status { margin: 0 0 10px; color: #d0c1ff; }
+.portal-preview { display: block; margin: 0 0 6px; color: #8bd5ff; }
+.portal-help { margin: 10px 0 0; color: var(--muted); }
 .room-moves-content { padding: 4px 0 12px; }
 #room-moves { display: block; width: 100%; min-height: 80px; padding: 10px; resize: vertical; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text); font: 13px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; }
 #room-moves:focus-visible { outline: 2px solid #64b5ff; outline-offset: 3px; }

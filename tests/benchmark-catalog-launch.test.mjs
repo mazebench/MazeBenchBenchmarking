@@ -16,6 +16,19 @@ const examples = [
   { id: 'claude-opus-4-8', provider: 'claude-code', efforts: ['high','max'], default_effort: 'high', speed_options: ['standard','fast'] }
 ];
 const catalog = new ModelCatalog({ cacheFile: null, sources: Object.fromEntries(examples.map(m => [m.provider, async () => [m]])) });
+function gateway({ provider, world, coding_mode }, manifest, metadata) {
+  const any = coding_mode === 'any';
+  if (provider === 'kimi-code') return any ? 'benchmarking/kimi-code-v3/mcp.mjs' : 'benchmarking/kimi-v2/mcp.mjs';
+  if (provider === 'antigravity') return any ? 'benchmarking/antigravity-code-v3/mcp.mjs' : 'benchmarking/antigravity-v2/mcp.mjs';
+  assert.equal(provider, 'claude-code');
+  assert.equal(manifest.claude_policy, !any && world === 'main-world' ? 'claude-catalog-mcp-v3' : 'claude-catalog-mcp-v2');
+  assert.equal(metadata.capability_policy.name, manifest.claude_policy);
+  if (manifest.claude_policy === 'claude-catalog-mcp-v3') return 'benchmarking/providers-v3/claude-mcp.mjs';
+  if (any) return 'benchmarking/code-v2/mcp-server.mjs';
+  if (world === 'ice-maze') return 'benchmarking/worlds-v2/mcp-server.mjs';
+  assert.equal(world, 'slotski');
+  return 'benchmarking/slotski-v2/mcp-server.mjs';
+}
 async function mcp(file, directory) {
   const child = spawn(process.execPath, [file], { cwd: root, env: { PATH: '/usr/bin:/bin', MAZEBENCH_PROJECT_ROOT: root, MAZEBENCH_RUN_DIRECTORY: directory, MAZEBENCH_PYTHON_ENABLED:'0', MAZEBENCH_CAPABILITY_POLICY:'os-isolated-v4' }, stdio:['pipe','pipe','pipe'] });
   let output='',errors='';child.stdout.on('data',c=>output+=c);child.stderr.on('data',c=>errors+=c);
@@ -38,10 +51,10 @@ test('new catalog runtimes sign the chosen model/speed and expose only their int
     const spec={provider:model.provider,model:model.id,effort:model.default_effort,coding_mode:mode,world,service_tier:model.provider==='claude-code'?'fast':'standard',action_limit:2};
     const run=await s.launch(spec),directory=s.runDirectory(run.id);assert(s.owns(directory));
     const manifest=JSON.parse(await readFile(path.join(directory,'integrity.json'))).configuration;frozen.push(manifest);
-    const runtime=await s.forRun(run.id);await runtime.verifyRunCapabilityBoundary(JSON.parse(await readFile(path.join(directory,'run.json'))),directory);
+    const metadata=JSON.parse(await readFile(path.join(directory,'run.json')));
+    const runtime=await s.forRun(run.id);await runtime.verifyRunCapabilityBoundary(metadata,directory);
     assert.equal(manifest.model,model.id);assert.equal(manifest.service_tier,model.provider==='claude-code'?'fast':null);
-    const folder=model.provider==='kimi-code'?(mode==='any'?'kimi-code-v3':'kimi-v2'):model.provider==='antigravity'?(mode==='any'?'antigravity-code-v3':'antigravity-v2'):mode==='any'?'code-v2':world==='ice-maze'?'worlds-v2':world==='slotski'?'slotski-v2':'providers-v2';
-    const file=`benchmarking/${folder}/${['kimi-code','antigravity'].includes(model.provider)?'mcp.mjs':folder==='providers-v2'?'claude-mcp.mjs':'mcp-server.mjs'}`;
+    const file=gateway(spec,manifest,metadata);
     const names=await mcp(file,directory);assert(names.includes('maze_observe'));assert.equal(names.includes('code_exec'),mode==='any');assert(!names.includes('python_exec'));
   }
 });

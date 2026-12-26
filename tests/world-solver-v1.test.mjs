@@ -633,7 +633,7 @@ test("only a player death triggers the one-action undo", async () => {
   assert.equal(result.currentRoom, "H×I");
 });
 
-test("the random agent teleports to a reached room after each 10,000 moves", async () => {
+test("the random agent teleports to an unlocked portal after each 10,000 moves", async () => {
   const floors = [];
   for (let y = 0; y < 3; y += 1) {
     for (let x = 0; x < 3; x += 1) floors.push({ x, y, z: 0, blockId: "floor" });
@@ -648,4 +648,45 @@ test("the random agent teleports to a reached room after each 10,000 moves", asy
     onProgress: (message) => { lastProgress = message; }
   });
   assert.equal(lastProgress.stats.teleports, 1);
+  assert.equal(lastProgress.stats.portals, 1);
+});
+
+test("the random agent distinguishes underpasses, absent starts and real portal landings", async () => {
+  const native = await engine();
+  const floor = Array.from({ length: 9 }, (_, i) => ({ x: i % 3, y: Math.floor(i / 3), z: 0, blockId: "floor" }));
+  const home = { x: 2, y: 1, z: 0, blockId: "player" };
+  for (const [destination, expected] of [
+    [[{ ...home, x: 0, z: 3 }, { x: 0, y: 1, z: 2, blockId: "wall" }], 1],
+    [[], 1],
+    [[{ ...home, x: 0 }], 2],
+    [[{ ...home, x: 1 }], 1]
+  ]) {
+    const world = oneRoomWorld([home, ...floor]);
+    world.columns.push("I");
+    world.rooms.push({ ...world.rooms[0], fileName: "east.json", position: ["I", "I"], columnIndex: 1,
+      objects: [...destination, ...floor] });
+    const run = await runRandomAgentV1(native, world, { maximumActions: 1, seed: 1 });
+    assert.equal(run.rooms, 2);
+    assert.equal(run.currentRoom, "I×I");
+    assert.equal(native.exports.random_agent_portals(), expected);
+  }
+});
+
+test("a softlock teleport restores the authored player and visits no locked room", async () => {
+  const native = await engine();
+  const home = { x: 2, y: 1, z: 0, blockId: "player" };
+  const floor = Array.from({ length: 9 }, (_, i) => ({ x: i % 3, y: Math.floor(i / 3), z: 0, blockId: "floor" }));
+  const world = oneRoomWorld([home, ...floor]);
+  world.columns.push("I");
+  world.rooms.push({ ...world.rooms[0], fileName: "east.json", position: ["I", "I"], columnIndex: 1,
+    objects: [{ ...home, x: 1 }, ...floor] });
+  await runRandomAgentV1(native, world, { maximumActions: 1, seed: 1 });
+  const api = native.exports;
+  for (let i = 1; i < 10_000; ++i) api.random_agent_note_external_action();
+  assert.ok(api.random_agent_run(1) >= 0);
+  assert.equal(api.random_agent_teleports(), 1);
+  // The trail records the position immediately before the batch and then
+  // the fresh teleport arrival, before the next random direction.
+  assert.equal(api.random_agent_trail_cell(0), 9);
+  assert.equal(api.random_agent_trail_cell(1), 8);
 });

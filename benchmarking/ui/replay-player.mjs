@@ -14,7 +14,9 @@ export class RunReplayPlayer {
     this.container.innerHTML=`
       <div class="run-replay-toolbar"><div class="run-replay-views" role="group" aria-label="Replay view"><button data-view="3d" aria-pressed="true">3D</button><button data-view="ascii" aria-pressed="false">ASCII</button></div><span class="run-replay-source"></span><button data-command="live" aria-pressed="true" title="Follow new moves automatically">Live</button>
         <details class="run-replay-settings"><summary aria-label="View options" title="View options">ⓘ</summary><div class="run-replay-camera"><label class="run-replay-camera-toggle"><input type="checkbox" data-setting="agent-camera" checked> Agent camera</label><label class="run-replay-camera-toggle"><input type="checkbox" data-setting="neighbors"> Show neighboring rooms</label><div class="run-replay-free-camera" hidden><button data-command="zoom-in" aria-label="Zoom in">+</button><button data-command="zoom-out" aria-label="Zoom out">−</button><button data-command="center" aria-label="Center camera">${icon('M12 3v4m0 10v4M3 12h4m10 0h4M8 8h8v8H8z')}</button></div></div></details>
-        <details class="run-replay-download"><summary aria-label="Download replay" title="Download replay">${icon('M12 3v12m-5-5 5 5 5-5M5 16v5h14v-5')}</summary><div class="run-replay-download-menu"><p>Whole run · <span data-export-speed>1×</span></p>${['3d','ascii'].map(mode=>`<div><span>${mode==='3d'?'3D':'ASCII'}</span><button data-export="gif" data-export-view="${mode}" aria-label="Download ${mode==='3d'?'3D':'ASCII'} GIF">GIF</button><button data-export="video" data-export-view="${mode}" aria-label="Download ${mode==='3d'?'3D':'ASCII'} video">Video</button></div>`).join('')}</div></details>
+        <details class="run-replay-download"><summary aria-label="Download replay" title="Download replay">${icon('M12 3v12m-5-5 5 5 5-5M5 16v5h14v-5')}</summary><div class="run-replay-download-menu"><p>Whole run · <span data-export-speed>1×</span></p>${['3d','ascii'].map(mode=>`<div><span>${mode==='3d'?'3D':'ASCII'}</span><button data-export="gif" data-export-view="${mode}" aria-label="Download ${mode==='3d'?'3D':'ASCII'} GIF">GIF</button><button data-export="video" data-export-view="${mode}" aria-label="Download ${mode==='3d'?'3D':'ASCII'} video">Video</button></div>`).join('')}
+          <button data-export="actions" aria-label="Download actions with engine and world versions (JSON)">Actions JSON</button>
+        </div></details>
       </div>
       <div class="run-replay-export-status" hidden><progress max="100" value="0" aria-label="Export progress"></progress><span role="status"></span><button data-command="cancel-export">Cancel</button><a hidden>Download again</a></div>
       <div class="run-replay-stage" data-view="3d"><canvas tabindex="0" aria-label="Animated run replay. Following the agent camera."></canvas><div class="run-replay-ascii" hidden aria-label="ASCII replay"></div>
@@ -117,7 +119,7 @@ export class RunReplayPlayer {
     do {
       const query=new URLSearchParams({after:this.actionCount??-1,epoch:this.epoch||'',templates:this.movie?.templates.length||0,layouts:this.movie?.layouts.length||0,limit:this.movie?256:32});
       if(restart){query.set('after','-1');query.delete('epoch');}
-      if(!this.checkedWindows&&this.run.observation_mode!=='vision'&&this.run.action_count>=2048){
+      if(!this.checkedWindows&&this.run.action_count>=2048){
         const move=this.movie&&!restart?this.locate(this.movie,this.time).clip.move:(this.restoreMove??0);
         query.set('window',this.following?'live':String(move));
         if(!this.movie&&this.run.display?.level&&this.mode==='ascii'&&this.following){
@@ -374,12 +376,22 @@ export class RunReplayPlayer {
     for(const menu of this.container.querySelectorAll('details'))menu.open=false;
     for(const button of this.container.querySelectorAll('[data-export]'))button.disabled=true;
     const progress=({percent=0,message})=>{status.querySelector('progress').value=percent;status.querySelector('span').textContent=message;};
+    const download=(blob,filename,message)=>{
+      controller.signal.throwIfAborted();
+      this.exportURL=URL.createObjectURL(blob);link.href=this.exportURL;link.download=filename;link.hidden=false;
+      progress({percent:100,message});link.click();
+    };
     progress({message:'Preparing export…'});
     try{
+      if(format==='actions'){
+        const response=await benchmarkFetch(`/api/benchmark/playback/runs/${encodeURIComponent(this.id)}/actions`,{signal:controller.signal});
+        if(!response.ok)throw new Error((await response.json()).error||'Action history unavailable.');
+        const blob=await response.blob();
+        return download(blob,`${this.id}-actions.json`,`Actions JSON ready · ${Math.ceil(blob.size/1024)} KB`);
+      }
       const {exportRunReplay}=await import('./replay-export.mjs');
-      const {blob,extension,speed}=await exportRunReplay(this,{mode,format,signal:controller.signal,onProgress:progress});controller.signal.throwIfAborted();
-      this.exportURL=URL.createObjectURL(blob);link.href=this.exportURL;link.download=`${this.id}-${mode}-${speed}x.${extension}`;link.hidden=false;
-      progress({percent:100,message:`${mode==='3d'?'3D':'ASCII'} ${extension.toUpperCase()} ready · ${(blob.size/1024/1024).toFixed(1)} MB`});link.click();
+      const {blob,extension,speed}=await exportRunReplay(this,{mode,format,signal:controller.signal,onProgress:progress});
+      download(blob,`${this.id}-${mode}-${speed}x.${extension}`,`${mode==='3d'?'3D':'ASCII'} ${extension.toUpperCase()} ready · ${(blob.size/1024/1024).toFixed(1)} MB`);
     }catch(error){progress({message:controller.signal.aborted?'Export cancelled.':`Export failed: ${error.message}`});}
     finally{this.exportController=null;cancel.hidden=true;for(const button of this.container.querySelectorAll('[data-export]'))button.disabled=false;}
   }

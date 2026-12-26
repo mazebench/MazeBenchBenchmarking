@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { CodexVisionAutoRecovery } from './codex-vision-auto-recovery.mjs';
 import { readCheckpointJson } from './v1/checkpoint-json.mjs';
-import { recoverGeminiImageRead, missingObservationRead } from './recover-gemini-image-read.mjs';
+import { recoverGeminiImageRead, imageReadCandidate } from './recover-gemini-image-read.mjs';
 
 // Retry the unmodified maze continuation through the provider's normal owner.
 // Rejected image reads have a separate audited recovery; conversations, prompts
@@ -12,7 +12,7 @@ function geminiFilterError(error) {
   const message = String(error || '').trim();
   return /^This request was blocked by Gemini's filters\. They can occasionally trigger by mistake on safe coding, security, or biology-related queries\. Please try rephrasing your prompt\.(?: You can \[send feedback\].*)?$/.test(message);
 }
-export const geminiVisionRetryable = error => geminiFilterError(error) || Boolean(missingObservationRead(String(error || '').trim()));
+export const geminiVisionRetryable = error => geminiFilterError(error) || imageReadCandidate(String(error || '').trim());
 const identity = run => Object.fromEntries(['id', 'provider', 'observation_mode', 'model', 'effort', 'tools_enabled', 'coding_mode', 'antigravity_session_id', 'effective_prompt_sha256'].map(key => [key, run[key]]));
 export function geminiVisionEligible(run) {
   return run?.provider === 'antigravity' && run.observation_mode === 'vision' && run.world === 'main-world' &&
@@ -51,8 +51,8 @@ class GeminiAutoRecovery extends CodexVisionAutoRecovery {
     const invalidated = await access(path.join(directory, 'integrity-violation.json')).then(() => true, error => {
       if (error.code === 'ENOENT') return false; throw error;
     });
-    if (invalidated) {
-      if (current.observation_mode !== 'vision' || !missingObservationRead(run.error)) throw new Error('This integrity violation is not a rejected observation read.');
+    if (invalidated || imageReadCandidate(run.error)) {
+      if (!invalidated || current.observation_mode !== 'vision' || !imageReadCandidate(run.error)) throw new Error('This integrity violation is not a rejected observation read.');
       const assertInactive = async metadata => {
         if (this.closed || !value.enabled) throw new Error('Recovery cancelled by pause/stop.');
         const latest = await this.request(value.id);

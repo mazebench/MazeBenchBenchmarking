@@ -49,6 +49,7 @@ struct AgentWorldRoom {
   int32_t dynamic_count = 0;
   int32_t player_index = -1;
   bool loaded = false;
+  bool has_portal = false;
 };
 
 voxelbench::Voxel g_agent_undo_dynamic[voxelbench::kVoxelCapacity];
@@ -81,8 +82,7 @@ uint32_t g_agent_collected_goals[kAgentVisitedWords];
 int32_t g_agent_collected_goal_count = 0;
 int32_t g_agent_moves_since_teleport = 0;
 int32_t g_agent_teleports = 0;
-int32_t g_agent_last_player_x[kAgentWorldRoomCapacity];
-int32_t g_agent_last_player_y[kAgentWorldRoomCapacity];
+uint32_t g_agent_unlocked_portals[kAgentRoomWords];
 
 voxelbench::SearchData* g_bfs_data = nullptr;
 uint8_t* g_bfs_arena = nullptr;
@@ -167,7 +167,7 @@ uint32_t RoomBfsRead32(const uint16_t* source) {
 }
 
 int32_t RoomBfsMetadataOffset() {
-  return g_bfs_data->entity_count * 3 + 10;
+  return g_bfs_data->state_rows * 3 + 10;
 }
 
 uint32_t RoomBfsStateCost(int32_t index) {
@@ -493,7 +493,7 @@ bool SuperAStarHasPending() {
 void RoomBfsStoreCandidate(int32_t index, uint32_t cost) {
   uint16_t* target = RoomBfsState(index);
   int32_t cursor = 0;
-  for (int32_t entity = 0; entity < g_bfs_data->entity_count; ++entity) {
+  for (int32_t entity = 0; entity < g_bfs_data->state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       target[cursor++] = static_cast<uint16_t>(g_bfs_data->candidate[entity][axis]);
     }
@@ -502,7 +502,7 @@ void RoomBfsStoreCandidate(int32_t index, uint32_t cost) {
   cursor += 4;
   RoomBfsWrite64(target + cursor, g_bfs_data->candidate_lift_states);
   cursor += 4;
-  target[cursor++] = g_bfs_data->candidate_orange_depth;
+  target[cursor++] = g_bfs_data->candidate_orange_word;
   target[cursor++] = g_bfs_data->candidate_authored_gates ? 1 : 0;
   RoomBfsWrite32(target + cursor, cost);
   cursor += 2;
@@ -514,19 +514,19 @@ void RoomBfsStoreCandidate(int32_t index, uint32_t cost) {
 void RoomBfsLoadNode(int32_t index, voxelbench::SearchNode* node) {
   uint16_t* source = RoomBfsState(index);
   node->coordinates = reinterpret_cast<int16_t (*)[3]>(source);
-  int32_t cursor = g_bfs_data->entity_count * 3;
+  int32_t cursor = g_bfs_data->state_rows * 3;
   node->collected_goals = RoomBfsRead64(source + cursor);
   cursor += 4;
   node->lift_states = RoomBfsRead64(source + cursor);
   cursor += 4;
-  node->orange_depth = source[cursor++];
+  node->orange_word = source[cursor++];
   node->authored_gates = source[cursor] != 0;
 }
 
 bool RoomBfsCandidateEquals(int32_t index) {
   const uint16_t* source = RoomBfsState(index);
   int32_t cursor = 0;
-  for (int32_t entity = 0; entity < g_bfs_data->entity_count; ++entity) {
+  for (int32_t entity = 0; entity < g_bfs_data->state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       if (source[cursor++] != static_cast<uint16_t>(
           g_bfs_data->candidate[entity][axis])) return false;
@@ -538,7 +538,7 @@ bool RoomBfsCandidateEquals(int32_t index) {
   if (RoomBfsRead64(source + cursor) !=
       g_bfs_data->candidate_lift_states) return false;
   cursor += 4;
-  return source[cursor] == g_bfs_data->candidate_orange_depth &&
+  return source[cursor] == g_bfs_data->candidate_orange_word &&
       (source[cursor + 1] != 0) == g_bfs_data->candidate_authored_gates;
 }
 
@@ -549,10 +549,10 @@ int32_t RoomBfsInsertCandidate(uint32_t cost = 0) {
   if (g_bfs_row_astar && !RowAStarAddFloatingCandidateTargets()) return -1;
   const uint64_t hash = voxelbench::HashState(
       g_bfs_data->candidate,
-      g_bfs_data->entity_count,
+      g_bfs_data->state_rows,
       g_bfs_data->candidate_collected_goals,
       g_bfs_data->candidate_lift_states,
-      g_bfs_data->candidate_orange_depth,
+      g_bfs_data->candidate_orange_word,
       g_bfs_data->candidate_authored_gates);
   const uint32_t fingerprint = static_cast<uint32_t>(hash);
   int32_t slot = static_cast<int32_t>(hash) & kRoomBfsHashMask;
@@ -677,6 +677,17 @@ uint32_t NextAgentRandomValue() {
   return g_agent_seed;
 }
 
+void UnlockAgentPortal() {
+  if (g_agent_current_room < 0) return;
+  const AgentWorldRoom& room = g_agent_world_rooms[g_agent_current_room];
+  if (!room.has_portal) return;
+  const voxelbench::Voxel& start = g_agent_world_voxels[room.offset + room.player_index];
+  const voxelbench::Voxel& player = g_voxels[g_agent_player_index];
+  if (AgentObjectIsActive(player) && player.x == start.x && player.y == start.y && player.z == start.z) {
+    g_agent_unlocked_portals[g_agent_current_room / 32] |= uint32_t{1} << (g_agent_current_room % 32);
+  }
+}
+
 void RecordAgentVisit() {
   const voxelbench::Voxel& player = g_voxels[g_agent_player_index];
   if (!AgentObjectIsActive(player)) return;
@@ -691,10 +702,7 @@ void RecordAgentVisit() {
   if (cell >= 0 && cell < kAgentVisitedWords * 32) {
     g_agent_visited[cell / 32] |= uint32_t{1} << (cell % 32);
   }
-  if (g_agent_current_room >= 0) {
-    g_agent_last_player_x[g_agent_current_room] = player.x;
-    g_agent_last_player_y[g_agent_current_room] = player.y;
-  }
+  UnlockAgentPortal();
   g_agent_trail[g_agent_trail_next] = cell;
   g_agent_trail_next = (g_agent_trail_next + 1) % kAgentTrailCapacity;
   if (g_agent_trail_count < kAgentTrailCapacity) ++g_agent_trail_count;
@@ -774,29 +782,20 @@ bool LoadAgentWorldRoom(
   return true;
 }
 
-int32_t AgentReachedRoomCount() {
+int32_t AgentPortalCount() {
   int32_t count = 0;
   for (int32_t word = 0; word < kAgentRoomWords; ++word) {
-    count += __builtin_popcount(g_agent_reached_rooms[word]);
+    count += __builtin_popcount(g_agent_unlocked_portals[word]);
   }
   return count;
 }
 
-bool TeleportAgentToReachedRoom() {
-  const int32_t count = AgentReachedRoomCount();
-  if (count < 1) return false;
+bool TeleportAgentToPortal(int32_t count) {
   int32_t selected = static_cast<int32_t>(NextAgentRandomValue() % count);
   for (int32_t room = 0; room < kAgentWorldRoomCapacity; ++room) {
     const uint32_t mask = uint32_t{1} << (room % 32);
-    if ((g_agent_reached_rooms[room / 32] & mask) == 0) continue;
-    if (selected-- == 0) {
-      const voxelbench::Voxel player = g_voxels[g_agent_player_index];
-      return LoadAgentWorldRoom(
-          room,
-          &player,
-          g_agent_last_player_x[room],
-          g_agent_last_player_y[room]);
-    }
+    if ((g_agent_unlocked_portals[room / 32] & mask) == 0) continue;
+    if (selected-- == 0) return LoadAgentWorldRoom(room);
   }
   return false;
 }
@@ -929,13 +928,13 @@ int32_t BeginRoomSearch(
     g_bfs_original_to_scene[source] = static_cast<int16_t>(scene_index++);
   }
   for (int32_t source = 0; source < count; ++source) {
-    if (g_voxels[source].role != voxelbench::kOrangeWallRole &&
+    if (!voxelbench::IsOrangeWallRole(g_voxels[source].role) &&
         g_voxels[source].role != voxelbench::kPlayerGateRole) continue;
     g_bfs_original_to_scene[source] = static_cast<int16_t>(scene_index++);
   }
   for (int32_t source = 0; source < count; ++source) {
     if (voxelbench::IsDynamic(g_voxels[source].role) ||
-        g_voxels[source].role == voxelbench::kOrangeWallRole ||
+        voxelbench::IsOrangeWallRole(g_voxels[source].role) ||
         g_voxels[source].role == voxelbench::kPlayerGateRole) continue;
     g_bfs_original_to_scene[source] = static_cast<int16_t>(scene_index++);
   }
@@ -946,7 +945,7 @@ int32_t BeginRoomSearch(
   g_super_astar_weight = heuristic_weight < 1
       ? 1
       : heuristic_weight > 16 ? 16 : heuristic_weight;
-  g_bfs_state_words = g_bfs_data->entity_count * 3 + 16;
+  g_bfs_state_words = RoomBfsMetadataOffset() + 6;
   const int64_t table_bytes = static_cast<int64_t>(kRoomBfsHashCapacity) * 8;
   const int64_t state_bytes = g_bfs_arena_bytes - table_bytes;
   if (g_bfs_state_words < 1 || state_bytes <= 0) return 0;
@@ -1222,10 +1221,10 @@ int32_t room_bfs_restore(
     RoomBfsLoadNode(index, &node);
     const uint64_t hash = voxelbench::HashState(
         node.coordinates,
-        g_bfs_data->entity_count,
+        g_bfs_data->state_rows,
         node.collected_goals,
         node.lift_states,
-        node.orange_depth,
+        node.orange_word,
         node.authored_gates);
     int32_t slot = static_cast<int32_t>(hash) & kRoomBfsHashMask;
     for (int32_t probe = 0; probe < kRoomBfsHashCapacity; ++probe) {
@@ -1395,11 +1394,8 @@ int32_t row_astar_edge_load_state(int32_t index) {
   }
   voxelbench::SearchNode node{};
   RoomBfsLoadNode(g_bfs_edge_nodes[index], &node);
-  voxelbench::LoadNode(g_bfs_data, node);
-  voxelbench::Voxel& player = g_bfs_data->scene[g_bfs_data->player_index];
-  player.x = voxelbench::DecodeCoordinate(g_bfs_edge_player[index][0]);
-  player.y = voxelbench::DecodeCoordinate(g_bfs_edge_player[index][1]);
-  player.z = voxelbench::DecodeCoordinate(g_bfs_edge_player[index][2]);
+  voxelbench::LoadNode(g_bfs_data, node, g_bfs_edge_player[index]);
+  const voxelbench::Voxel& player = g_bfs_data->scene[g_bfs_data->player_index];
   voxelbench::RestoreSearchPlayerGates(g_bfs_data, node.authored_gates);
   if (player.x < 0) return 0;
   for (int32_t source = 0; source < g_bfs_data->count; ++source) {
@@ -1433,11 +1429,10 @@ int32_t random_world_reset(int32_t columns, int32_t rows) {
   g_agent_collected_goal_count = 0;
   for (int32_t room = 0; room < kAgentWorldRoomCapacity; ++room) {
     g_agent_world_rooms[room] = {};
-    g_agent_last_player_x[room] = 0;
-    g_agent_last_player_y[room] = 0;
   }
   for (int32_t word = 0; word < kAgentRoomWords; ++word) {
     g_agent_reached_rooms[word] = 0;
+    g_agent_unlocked_portals[word] = 0;
   }
   for (int32_t word = 0; word < kAgentVisitedWords; ++word) {
     g_agent_collected_goals[word] = 0;
@@ -1451,7 +1446,8 @@ int32_t random_world_add_room(
     int32_t width,
     int32_t height,
     int32_t dynamic_count,
-    int32_t player_index) {
+    int32_t player_index,
+    int32_t has_portal) {
   if (room_index < 0 || room_index >= g_agent_world_columns * g_agent_world_rows ||
       count < 1 || count > voxelbench::kVoxelCapacity || width < 1 || height < 1 ||
       static_cast<int64_t>(width) * height > 256 || dynamic_count < 1 ||
@@ -1468,7 +1464,8 @@ int32_t random_world_add_room(
     height,
     dynamic_count,
     player_index,
-    true
+    true,
+    has_portal != 0
   };
   for (int32_t index = 0; index < count; ++index) {
     g_agent_world_voxels[g_agent_world_voxel_count + index] = g_voxels[index];
@@ -1496,6 +1493,7 @@ int32_t random_world_resume(
   g_agent_seed = seed == 0 ? 0x9e3779b9u : seed;
   if (!PrepareAgentScene(count, width, height, dynamic_count)) return 0;
   MarkAgentRoomReached(room_index);
+  UnlockAgentPortal();
   return 1;
 }
 
@@ -1531,10 +1529,13 @@ int32_t random_agent_run(int32_t maximum_actions) {
 
   for (int32_t action = 0; action < maximum_actions; ++action) {
     if (g_agent_current_room >= 0 && g_agent_moves_since_teleport >= 10'000) {
-      if (!TeleportAgentToReachedRoom()) return -1;
       g_agent_moves_since_teleport = 0;
-      ++g_agent_teleports;
-      RecordAgentVisit();
+      const int32_t count = AgentPortalCount();
+      if (count > 0) {
+        if (!TeleportAgentToPortal(count)) return -1;
+        ++g_agent_teleports;
+        RecordAgentVisit();
+      }
     }
     const voxelbench::Voxel before = g_voxels[g_agent_player_index];
     SaveAgentGoalUndo();
@@ -1667,6 +1668,7 @@ uint32_t random_agent_collected_goal_word(int32_t index) {
 
 int32_t random_agent_collected_goal_count() { return g_agent_collected_goal_count; }
 int32_t random_agent_teleports() { return g_agent_teleports; }
+int32_t random_agent_portals() { return AgentPortalCount(); }
 
 void random_agent_note_external_action() {
   ++g_agent_moves_since_teleport;

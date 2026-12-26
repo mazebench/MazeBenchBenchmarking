@@ -1,4 +1,5 @@
 import { ConnectedWorldSessionV1 } from "../../play/current/connected-world-session.mjs";
+import { hasUnlockedPortal, unlockPortal } from "../../play/current/room-portals.mjs";
 import { presentationIdentities, rememberPresentationIdentities } from "../../play/current/presentation-identity.mjs";
 import { engineRoleIdForObject } from "../../engine/current/adapter.mjs";
 import { createCommandTimeline, createResetTimeline, sampleSegments, ROOM_TRANSITION_MS, DEFAULT_STEP_MS } from "../../animations/v1/timeline.mjs";
@@ -30,15 +31,28 @@ class ReplayPhysics extends ConnectedWorldSessionV1 {
   }
 }
 
-export async function compileReplay(engine, sourceWorld, imported, { onProgress = () => {}, cancelled = () => false } = {}) {
+export async function compileReplay(engine, sourceWorld, imported, {
+  onProgress = () => {}, cancelled = () => false, entry
+} = {}) {
   const world = { ...sourceWorld, rooms: sourceWorld.rooms.map(room => ({ ...room,
     objects: room.objects.map((object, index) => ({ ...object, solutionObjectId: gemId(room, index) })) })) };
   const definitions = sourceWorld.blockDefinitions || new Map(sourceWorld.blocks.map(block => [block.id, block]));
   const physics = new ReplayPhysics(engine, definitions, world.rooms, { presentation: true });
-  let room = resolveRoom(world, imported.start), state = engine.createState(room);
+  // The local comparison player can begin at a verified mid-run landing.
+  // Never take a state or gem ledger from an imported solution file.
+  let room = resolveRoom(world, imported.start), state = entry?.state ?? engine.createState(room);
   if (!physics.activePlayer(state)) throw new Error(`${room.position.join("×")} has no player start.`);
   const startRoom = room.fileName, clips = [], visits = [{ room: startRoom, at: 0 }], gems = [], pool = new TimelinePool();
+  if (entry) {
+    rememberPresentationIdentities(state, state.objects.map(object => object.solutionObjectId));
+    physics.collected = new Set(entry.collected);
+    for (const id of physics.collected) gems.push({ id, room: id.slice(0, id.lastIndexOf(":")), command: -1, at: 0 });
+  }
   const visited = new Set([startRoom]);
+  // This viewer also opens older movies. Flag legacy jumps without
+  // allowing those commands to prove a portal for a subsequent jump.
+  const unlocked = {}, legacyJumps = [];
+  unlockPortal(unlocked, room, physics.activePlayer(state));
   let duration = 0, lastYield = 0;
   for (const [index, command] of imported.commands.entries()) {
     if (cancelled()) throw new Error("Import cancelled.");
@@ -48,6 +62,9 @@ export async function compileReplay(engine, sourceWorld, imported, { onProgress 
     if (command.type === "room") {
       const previousState = state;
       room = resolveRoom(world, command.room);
+      if (!hasUnlockedPortal(unlocked, room)) {
+        legacyJumps.push({ command: index + 1, room: room.position.join("×") });
+      }
       state = physics.filterGems(engine.createState(room), room);
       if (!physics.activePlayer(state)) throw new Error(`Command ${index + 1}: ${room.position.join("×")} has no player start.`);
       finalRoom = room;
@@ -87,6 +104,7 @@ export async function compileReplay(engine, sourceWorld, imported, { onProgress 
       state = simulation.final;
       finalRoom = simulation.room || room;
       room = finalRoom;
+      if (!simulation.cycle) unlockPortal(unlocked, room, physics.activePlayer(state));
       label = command.direction[0].toUpperCase();
     }
     // Camera travel and departed-room resets can outlast the actual command.
@@ -118,7 +136,10 @@ export async function compileReplay(engine, sourceWorld, imported, { onProgress 
     }
   }
   gems.sort((a, b) => a.at - b.at);
-  return { name: imported.name, notice: imported.notice || "", startRoom, duration, clips, visits, gems,
+  const first = legacyJumps[0];
+  const warning = first ? `Legacy replay · ${legacyJumps.length} jump${legacyJumps.length === 1 ? "" : "s"} to locked portals, starting at command ${first.command} (${first.room}).` : "";
+  const notice = [warning, imported.notice].filter(Boolean).join(" ");
+  return { name: imported.name, notice, legacyJumps, startRoom, duration, clips, visits, gems,
     templates: pool.templates, layouts: pool.layouts };
 }
 
@@ -140,5 +161,7 @@ export function unpackTimeline(movie, clip, world) {
     .map(track => ({ ...track, block: definitions.get(track.block) }));
   // Camera and lighting are sampled independently, preserving a user's orbit
   // and pan when seeking in either direction or pausing halfway through a move.
-  return { tracks, rooms: clip.rooms.map(id => rooms.get(id)), duration: clip.duration, camera: [], lighting: [] };
+  const active = clip.rooms.map(id => clip.portals && Object.hasOwn(clip.portals, id)
+    ? { ...rooms.get(id), portal: clip.portals[id] } : rooms.get(id));
+  return { tracks, rooms: active, duration: clip.duration, camera: [], lighting: [] };
 }

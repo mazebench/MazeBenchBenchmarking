@@ -1,4 +1,5 @@
 import { codingLabel } from "../capabilities.mjs";
+import { gamePrompt, protocolVersion } from "../v1.2/protocol.mjs";
 export function setupPromptPreview(container, getSpec) {
   const text = container.querySelector("#prompt-text");
   const status = container.querySelector("#prompt-status");
@@ -47,12 +48,17 @@ export function setupPromptPreview(container, getSpec) {
     text.hidden = true;
     copy.disabled = true;
     try {
-      // Always read the local prompt preview, even when the vision runner is offline.
-      const response = await fetch(`/api/benchmark/v1/prompt?${query}`, { signal: controller.signal });
-      const value = await response.json();
-      if (current !== generation) return;
-      if (!response.ok) throw new Error(value.error || "The prompt could not be loaded.");
-      text.textContent = value.prompt;
+      // New installations read the current protocol even while the site is
+      // serving older runs. Use that same browser-safe builder for the preview.
+      if (spec.protocol_version === protocolVersion) {
+        text.textContent = gamePrompt(spec);
+      } else {
+        const response = await fetch(`/api/benchmark/v1/prompt?${query}`, { signal: controller.signal });
+        const value = await response.json();
+        if (current !== generation) return;
+        if (!response.ok) throw new Error(value.error || "The prompt could not be loaded.");
+        text.textContent = value.prompt;
+      }
       text.hidden = false;
       copy.disabled = false;
       status.textContent = "";

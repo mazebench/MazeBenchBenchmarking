@@ -2,6 +2,7 @@
 // meshes. Signed benchmark loaders retain their original behavior.
 import { loadMainWorldV2 } from "../render/v1/voxel-world-v2.mjs";
 import { loadAssetModels } from "../render/v1/asset-renderers.mjs";
+import { portalForRoom } from "../play/current/room-portals.mjs";
 
 const preparedModels = new Set();
 
@@ -20,6 +21,7 @@ export async function prepareBrowserModels(urls, onProgress = () => {}) {
 
 export async function loadBrowserWorld(onProgress) {
   const world = await loadMainWorldV2((complete, total) => onProgress?.(50 * complete / total, 100, "Loading rooms"));
+  for (const room of world.rooms) room.portal = portalForRoom(room);
   onProgress?.(50, 100, "Loading models");
   await prepareBrowserModels(new Set(world.blocks.map(block => block.visual?.modelUrl).filter(Boolean)),
     (complete, total) => onProgress?.(50 + 15 * complete / total, 100, "Loading models"));

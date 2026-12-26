@@ -1,7 +1,7 @@
-// Operator-authorized recovery for interrupted, read-only resource discovery.
+// Operator-authorized recovery for interrupted or locally rejected resource calls.
 // Signed runtime, benchmark settings, game journal and agent audit stay intact.
 import assert from 'node:assert/strict';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { open, readFile, readdir, mkdir, writeFile, copyFile, rename, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import readline from 'node:readline';
@@ -12,12 +12,15 @@ import { verifyRunIntegrity, assertRunConfiguration, verifyCheckpoint } from './
 import { eventBoundaryViolation, verifyDirectToolModelCatalog } from './v1/supervisor.mjs';
 import { visionRuntimeHashes } from './vision/policy.mjs';
 import { readCheckpointJson } from './v1/checkpoint-json.mjs';
+import { verifyJournal } from './storage/journal.mjs';
 import { atomicJson } from './providers/claude-runner.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const probes = new Set(['list_mcp_resources', 'list_mcp_resource_templates']);
-const failure = tool => `Capability boundary violation: unexpected mcp_tool_call (${tool}). Run invalidated.`;
-export const resourceProbeFailure = error => [...probes].some(tool => error === failure(tool));
+const resources = new Set([...probes, 'read_mcp_resource']);
+const failure = (tool, type = 'mcp_tool_call') => `Capability boundary violation: unexpected ${type} (${tool}). Run invalidated.`;
+export const resourceProbeFailure = error => [...probes].some(tool => error === failure(tool))
+  || [...resources].some(tool => error === failure(tool, 'tool_call'));
 const empty = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
 export function blockedResourceProbe(event) {
   const item = event?.item;
@@ -31,8 +34,36 @@ export function interruptedProbeCall(record, event) {
     && empty(args) && typeof call.call_id === 'string' && call.call_id.length > 0
     && Math.abs(Date.parse(record.timestamp) - Date.parse(event._received_at)) < 5000;
 }
-async function fileHash(file) {
-  const digest = createHash('sha256'); for await (const bytes of createReadStream(file)) digest.update(bytes); return digest.digest('hex');
+// The CLI also emits a completed tool_call when its local router rejects
+// a nonexistent server. The event alone never proves the call was rejected.
+function resourceAttempt(event) {
+  const item = event?.item;
+  return event?.type === 'item.completed' && item?.type === 'tool_call' && resources.has(item.tool)
+    && Object.keys(item).every(key => ['id', 'type', 'tool'].includes(key));
+}
+
+export function rejectedResourceCall(records, event, thread) {
+  if (!resourceAttempt(event) || records.length !== 4) return false;
+  const [start, usage, reply, count] = records, call = start.payload, result = reply.payload;
+  let args;
+  try { args = JSON.parse(call?.arguments); } catch { return false; }
+  if (typeof args?.server !== 'string' || !/^[\w.-]{1,128}$/.test(args.server) || args.server === 'mazebench') return false;
+  if (call.name === 'read_mcp_resource' && typeof args.uri !== 'string') return false;
+  if (Object.keys(args).length !== (call.name === 'read_mcp_resource' ? 2 : 1)) return false;
+  const times = records.map(e => Date.parse(e.timestamp));
+  return times.every((time, i) => Math.abs(time - Date.parse(event._received_at)) < 5000 && (!i || time >= times[i - 1]))
+    && start.type === 'response_item' && call.type === 'function_call' && call.name === event.item.tool
+    && typeof call.call_id === 'string' && !!call.call_id
+    && usage.type === 'token_usage_record' && usage.payload?.thread_id === thread
+    && reply.type === 'response_item' && result?.type === 'function_call_output' && result.call_id === call.call_id
+    && result.output === `unknown MCP server '${args.server}' for the selected environment`
+    && count.type === 'event_msg' && count.payload?.type === 'token_count';
+}
+async function fileHash(file, suffix) {
+  const digest = createHash('sha256');
+  for await (const bytes of createReadStream(file)) digest.update(bytes);
+  if (suffix) digest.update(suffix);
+  return digest.digest('hex');
 }
 async function findSession(metadata, home) {
   const found = [];
@@ -61,36 +92,47 @@ async function scanEvents(directory, metadata) {
       const event = JSON.parse(line), digest = hash(line);
       if (event.type === 'thread.started') assert.equal(event.thread_id, metadata.codex_thread_id, 'Conversation identity changed.');
       if (eventBoundaryViolation(event, { toolsEnabled: metadata.tools_enabled })) {
-        assert(blockedResourceProbe(event), 'Unrelated tool violation cannot be recovered.');
+        assert(blockedResourceProbe(event) || resourceAttempt(event), 'Unrelated tool violation cannot be recovered.');
         if (!allowed.has(digest)) { assert(!violation, 'More than one unaudited violation.'); violation = { event, hash: digest }; }
       }
       last = event; lastHash = digest;
     }
   } finally { lines.close(); stream.destroy(); }
-  assert(violation && last === violation.event && lastHash === violation.hash, 'Only an unfinished final resource probe can be recovered.');
-  assert.equal(metadata.error, failure(last.item.tool)); return violation;
+  assert(violation && last === violation.event && lastHash === violation.hash, 'Only a final resource probe can be recovered.');
+  assert.equal(metadata.error, failure(last.item.tool, last.item.type)); return violation;
 }
-async function sessionTail(file) {
-  const fd = await open(file, 'r');
+async function finalRecords(file, count) {
+  const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const { size } = await fd.stat(), length = Math.min(size, 65536), bytes = Buffer.alloc(length);
-    await fd.read(bytes, 0, length, size - length);
-    let end = bytes.length; while (end && [10, 13].includes(bytes[end - 1])) end--;
-    const start = bytes.lastIndexOf(10, end - 1) + 1;
-    assert(start || length === size, 'Session tail is too large for a resource probe.');
-    return { record: JSON.parse(bytes.subarray(start, end).toString('utf8')), offset: size - length + start, size };
+    const stat = await fd.stat();
+    assert(stat.isFile() && stat.nlink === 1, 'Expected a private regular file.');
+    const { size } = stat, length = Math.min(size, 65536), bytes = Buffer.alloc(length);
+    assert.equal((await fd.read(bytes, 0, length, size - length)).bytesRead, length);
+    const records = [];
+    let start = length;
+    for (let i = 0; i < count; i++) {
+      let end = start;
+      while (end && [10, 13].includes(bytes[end - 1])) end--;
+      assert(end > 0, 'Missing session record.');
+      start = bytes.lastIndexOf(10, end - 1) + 1;
+      assert(start || length === size, 'Session tail is too large for a resource probe.');
+      records.unshift(JSON.parse(bytes.subarray(start, end).toString('utf8')));
+    }
+    return { records, offset: size - length + start, size, stat, suffix: bytes.subarray(start) };
   } finally { await fd.close(); }
 }
 async function verifyPreservedRuntime(root, directory, metadata) {
   assert.equal(metadata.provider, 'codex'); assert.equal(metadata.observation_mode, 'vision'); assert.equal(metadata.world, 'main-world');
   const manifest = await verifyRunIntegrity(root, directory, metadata.integrity), frozen = manifest.configuration;
   assertRunConfiguration(metadata, manifest); assert.equal(frozen.provider, 'codex'); assert.equal(frozen.observation_mode, 'vision');
+  for (const key of ['protocol_version', 'tool_mode']) assert.equal(metadata[key], frozen[key]);
   assert.deepEqual(await visionRuntimeHashes(root), frozen.vision_runtime, 'Signed vision runtime changed.');
   assert.equal(await fileHash(path.join(directory, 'prompt.md')), frozen.effective_prompt_sha256, 'Prompt changed.');
   assert.deepEqual(metadata.capability_policy, frozen.codex_policy);
   assert.equal(await fileHash(frozen.codex_policy.codex_executable), frozen.codex_policy.codex_sha256, 'Codex executable changed.');
   await verifyDirectToolModelCatalog(directory, metadata.model, frozen.codex_policy.model_catalog);
-  verifyCheckpoint(directory);
+  if (frozen.storage_format === 'incremental-v1') verifyJournal(directory, { full: true });
+  else verifyCheckpoint(directory);
 }
 export async function recoverCodexResourceProbe({ root, directory, assertInactive, apply = false, codexHome = path.join(os.homedir(), '.codex') }) {
   assert.equal(typeof assertInactive, 'function', 'An owning-supervisor inactivity check is required.');
@@ -104,9 +146,18 @@ export async function recoverCodexResourceProbe({ root, directory, assertInactiv
     assert.deepEqual(JSON.parse(violationBytes), { error: metadata.error }, 'Unrelated invalidation must be reviewed.');
     await verifyPreservedRuntime(root, directory, metadata);
     const summary = await readCheckpointJson(directory, 'summary.json'); assert(!['won', 'action-limit'].includes(summary.game_status), 'Game is complete.');
-    const candidate = await scanEvents(directory, metadata), session = await findSession(metadata, codexHome), tail = await sessionTail(session);
-    assert(interruptedProbeCall(tail.record, candidate.event), 'The blocked call has a result or is not the final session record.');
+    const candidate = await scanEvents(directory, metadata), session = await findSession(metadata, codexHome);
+    const rejected = resourceAttempt(candidate.event), tail = await finalRecords(session, rejected ? 4 : 1);
+    const [call] = tail.records;
+    assert(tail.offset > 0 && (rejected ? rejectedResourceCall(tail.records, candidate.event, metadata.codex_thread_id)
+      : interruptedProbeCall(call, candidate.event)), 'No proof that the final resource call was rejected before execution.');
     const files = ['integrity.json', 'checkpoint.json', 'game-state.json', 'summary.json', 'display.json', 'prompt.md', 'agent-events.jsonl'];
+    if (rejected) {
+      const [activity] = (await finalRecords(path.join(directory, 'tool-activity.jsonl'), 1)).records;
+      assert(activity.status === 'completed' && activity.action_count_after === summary.action_count &&
+        Date.parse(activity.completed_at) <= Date.parse(call.timestamp), 'Game progress is not settled before the rejected call.');
+      files.push('tool-activity.jsonl');
+    }
     const preserved = Object.fromEntries(await Promise.all(files.map(async file => [file, await fileHash(path.join(directory, file))])));
     const sessionHash = await fileHash(session);
     const unchanged = async () => {
@@ -120,19 +171,33 @@ export async function recoverCodexResourceProbe({ root, directory, assertInactiv
     };
     await unchanged();
     const audit = { version: 1, phase: 'prepared', at: new Date().toISOString(), kind: 'blocked-resource-probe', run_id: metadata.id, thread_id: metadata.codex_thread_id,
-      action_count: summary.action_count, tool: candidate.event.item.tool, event_sha256: candidate.hash, call_id: tail.record.payload.call_id,
+      action_count: summary.action_count, tool: candidate.event.item.tool, event_sha256: candidate.hash, call_id: call.payload.call_id,
       session_before_sha256: sessionHash, session_bytes_before: tail.size, session_bytes_after: tail.offset, preserved_sha256: preserved,
-      reason: 'Operator authorized rollback of an unfinished, result-free resource-discovery call and automatic recovery of this same failure class.' };
+      reason: rejected ? 'Codex rejected an unknown MCP server before dispatch. Only the rejected exchange was removed from active context.'
+        : 'Unfinished resource discovery without a result. No game action was removed.' };
     if (!apply) return { ...audit, applied: false };
     const backup = path.join(repairs, 'resource-probe-' + candidate.hash); await mkdir(backup, { mode: 0o700 });
     await writeFile(path.join(backup, 'run.before.json'), original, { flag: 'wx', mode: 0o600 });
     await writeFile(path.join(backup, 'integrity-violation.before.json'), violationBytes, { flag: 'wx', mode: 0o600 });
-    await copyFile(session, path.join(backup, 'session.before.jsonl'));
+    // Store only the discarded bytes for large sessions. The exact original
+    // is the retained prefix (session_bytes_after) followed by this suffix.
+    const suffixOnly = tail.size > 16 * 1024 * 1024;
+    audit.session_backup = suffixOnly ? 'session.suffix.jsonl' : 'session.before.jsonl';
+    const saved = path.join(backup, audit.session_backup);
+    if (suffixOnly) await writeFile(saved, tail.suffix, { flag: 'wx', mode: 0o600, flush: true });
+    else await copyFile(session, saved, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+    assert.equal(await fileHash(saved), suffixOnly ? hash(tail.suffix) : sessionHash, 'Codex session backup failed verification.');
     await atomicJson(path.join(backup, 'audit.json'), audit); await unchanged();
     let modified = false;
     try {
-      const fd = await open(session, 'r+'); try { await fd.truncate(tail.offset); modified = true; await fd.sync(); } finally { await fd.close(); }
+      const fd = await open(session, constants.O_RDWR | constants.O_NOFOLLOW);
+      try {
+        const stat = await fd.stat();
+        assert(stat.ino === tail.stat.ino && stat.dev === tail.stat.dev && stat.size === tail.size && stat.mtimeMs === tail.stat.mtimeMs);
+        await fd.truncate(tail.offset); modified = true; await fd.sync();
+      } finally { await fd.close(); }
       audit.session_after_sha256 = await fileHash(session);
+      assert.equal(await fileHash(session, tail.suffix), sessionHash, 'Codex session prefix changed.');
       const entry = { at: audit.at, kind: audit.kind, action_count: audit.action_count, event_sha256: candidate.hash, tool: audit.tool };
       await atomicJson(path.join(directory, 'run.json'), { ...metadata, status: 'paused', error: null, completed_at: null, paused_at: audit.at, updated_at: audit.at,
         resource_probe_recoveries: [...(metadata.resource_probe_recoveries || []), entry] });
@@ -146,7 +211,15 @@ export async function recoverCodexResourceProbe({ root, directory, assertInactiv
     } catch (error) {
       // No agent is started by this operation. Restore only the three operator
       // files touched here; game state and historical events were never edited.
-      if (modified) await copyFile(path.join(backup, 'session.before.jsonl'), session);
+      if (modified) {
+        const fd = await open(session, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_APPEND);
+        try {
+          assert.equal((await fd.stat()).size, tail.offset, 'Session changed during recovery.');
+          await fd.writeFile(tail.suffix);
+          await fd.sync();
+        } finally { await fd.close(); }
+        assert.equal(await fileHash(session), sessionHash, 'Session restore failed.');
+      }
       await writeFile(path.join(directory, 'run.json'), original);
       await writeFile(path.join(directory, 'integrity-violation.json'), violationBytes, { mode: 0o600 });
       audit.phase = 'rolled-back'; audit.error = error.message; await atomicJson(path.join(backup, 'audit.json'), audit); throw error;

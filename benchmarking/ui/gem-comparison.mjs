@@ -182,7 +182,8 @@ export function createGemComparison({ onChange, onSelectionChange, onFocus }) {
         if(!response.ok) throw new Error(`Couldn’t load history (${response.status})`);
         value=await response.json();
       } else {
-        const response=await benchmarkFetch(`/api/benchmark/v1/runs/${encodeURIComponent(run.id)}/comparison`,{signal:AbortSignal.timeout(60000)});
+        // A cold reader verifies the selected multi-GB histories in sequence.
+        const response=await benchmarkFetch(`/api/benchmark/v1/runs/${encodeURIComponent(run.id)}/comparison`,{signal:AbortSignal.timeout(180_000)});
         if(!response.ok) throw new Error(`Couldn’t load history (${response.status})`);
         value=await response.json();
       }
@@ -216,7 +217,7 @@ export function createGemComparison({ onChange, onSelectionChange, onFocus }) {
     const entries=chosen.map(run=>{
       const series={...histories.get(run.id)};
       const exclusion=fullSeries(run)?.exclusion;
-      if(exclusion) for(const key of ['progress','performance','thinking']) series[key]=series[key]?.map(p=>({...p,gems:p.gems===null?null:Math.max(0,p.gems-(p.moves>=exclusion.move?1:0))}));
+      if(exclusion) for(const key of ['progress','performance','thinking','runtime']) series[key]=series[key]?.map(p=>({...p,gems:p.gems===null?null:Math.max(0,p.gems-(p.moves>=exclusion.move?1:0))}));
       if(settings.axis==='moves' && settings.metric==='gems') {
         const value=limitGemSeries(fullSeries(run),maxMoves);
         series.progress=value?.points.map(p=>({moves:p.move,gems:p.gems})) || [];
@@ -234,7 +235,9 @@ export function createGemComparison({ onChange, onSelectionChange, onFocus }) {
     const status=document.getElementById('comparison-status');status.classList.toggle('error',chosen.some(run=>errors.has(run.id)));
     status.textContent=loading?'Loading run history…':chosen.some(run=>errors.has(run.id))?'Some histories couldn’t load · Refresh to retry':'';
     if(loading) { $('.progress-notice').hidden=false; $('.progress-notice').textContent='Loading recorded history…'; }
-    $('.gem-chart-note').textContent=settings.axis==='thinking_ms'
+    $('.gem-chart-note').textContent=settings.axis==='weighted_time_ms'
+      ? 'Active runtime includes thinking, tool use and context compaction. Recorded pauses and retry waits are excluded. Standard counts at 1× and Fast at 2×.'
+      : settings.axis==='thinking_ms'
       ? 'Thinking time sums completed episodes, including model and network waiting. Fast mode counts at 2× elapsed time. Tool execution and interrupted intervals are excluded.'
       : 'Costs and the $2,000 cap use Standard API rates at every speed. Token counts include recorded retries and exclude unreported usage.';
     const edited=chosen.some(run=>fullSeries(run)?.edited);

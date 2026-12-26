@@ -12,6 +12,16 @@ const failure = { ...textResult('Request unavailable.'), isError: true };
 const sha = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
 
+// The signed checkpoint already preserves the exact accepted sequence.
+// Keep a receipt in both tool audit rows instead of copying long requests.
+// Preserve small actions for matching rejected-room recovery evidence.
+function gameAudit(name, input) {
+  const json = JSON.stringify(input);
+  const bytes = Buffer.byteLength(json);
+  if (name !== 'maze_sequence' && bytes <= 1024) return input;
+  return { input_bytes: bytes, input_sha256: createHash('sha256').update(json).digest('hex') };
+}
+
 // Installed in a private release. The entry point supplies the original
 // provider/world verifier and the appropriate authenticated runtime.
 export async function serve({ Runtime, Renderer, verify, expand, mode, pages }) {
@@ -53,8 +63,11 @@ export async function serve({ Runtime, Renderer, verify, expand, mode, pages }) 
     const game = ['maze_observe', 'maze_action', 'maze_sequence'].includes(name);
     const entry = { id: randomUUID(), at: new Date().toISOString(), tool: name, status: 'running',
       action_count_before: runtime.internal.actionCount,
-      ...(game ? input : name === 'maze_notes' ? { operation: input.operation } : {
-        script_path: input.script_path, code_sha256: sha(input)
+      ...(game ? gameAudit(name, input) : name === 'maze_notes' ? {
+        operation: typeof input.operation === 'string' && input.operation.length <= 16 ? input.operation : undefined
+      } : {
+        script_path: typeof input.script_path === 'string' && input.script_path.length <= 240 ? input.script_path : undefined,
+        code_sha256: sha(input)
       }) };
     activity(entry);
     const finish = (status, extra = {}) => activity({ ...entry, status, completed_at: new Date().toISOString(),
@@ -66,12 +79,19 @@ export async function serve({ Runtime, Renderer, verify, expand, mode, pages }) 
         finish('completed');
       } else {
         const value = await useExtraTool(name, input, context);
-        finish('completed', typeof value === 'string' ? {} : { result: value, workspace_files: value.workspace_files });
+        if (typeof value === 'string') finish('completed');
+        else {
+          const { workspace_files, ...result } = value;
+          finish('completed', { result, workspace_files });
+        }
         result = textResult(typeof value === 'string' ? value : JSON.stringify(value));
       }
       return paged ? pages.boundToolResult(directory, result) : result;
     } catch (error) {
-      finish('failed', { error: error.message });
+      // Unknown-action errors can echo the entire malformed sequence.
+      const message = String(error.message);
+      finish('failed', message.length <= 512 ? { error: message }
+        : { error: message.slice(0, 512) + '…', error_sha256: sha(message) });
       return failure;
     }
   }

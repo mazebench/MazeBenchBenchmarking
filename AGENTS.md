@@ -200,8 +200,13 @@ undo snapshot. Undoing a transition switches back to the previous room and
 restores its exact pre-command state; ordinary forward re-entry still starts
 from immutable authored room data.
 
-Visitation and authored-start unlocks count only the room where a directional
-command finishes with a living player. A fatal first entry leaves the destination
+Visitation counts only the room where a directional command finishes with a
+living player. Teleport access additionally requires that player to finish at
+the authored start's exact X, Y and Z. The starting room is credited at spawn.
+Draw the spiral from the authored player on fixed support, separate from
+physics state. Preserve earned access through reset and undo. A changed start
+requires a new landing, even on a fresh visit to the same room.
+A fatal first entry leaves the destination
 locked, including for an immediate room command. A later fatal entry preserves
 any previously earned access. Intermediate rooms traversed during an Ice slide or punch
 remain unvisited unless an earlier command settled there. Keep their animation
@@ -254,15 +259,14 @@ retain the reachability API for its other consumers and tests.
 256×256 pixel world, rooted at authored room H×I. It chooses only Up, Right,
 Down, and Left. It retains exactly one reusable pre-action snapshot and invokes
 undo only when that action kills the player. Every 10,000 directional moves it
-teleports to a randomly selected reached room, using that room's latest visited
-player coordinate and fresh authored room state, so a softlock cannot trap the
-run forever.
+teleports to a randomly selected unlocked spiral, using that room's fresh
+authored state. Keep visited-room statistics separate from portal access.
 
 The page-owned `native/random-agent-wasm.cpp` includes the synced canonical
 `wasm_api.cpp` in its own translation unit and adds batching/world coordination
 there. The resulting `random-agent.wasm` is separate from
-`engine/v1/voxel_physics.wasm`; the canonical binary and all copied engine
-source must remain byte-identical to UnitTesting. Ordinary floor-to-floor room
+`engine/current/voxel_physics.wasm`. Rebuild it from the same local C++ sources
+when changing physics. Ordinary floor-to-floor room
 crossings, visit pixels, reached-room bits, gem identity, death rollback, and
 teleports stay in the native batch. Complex Ice/punch/mechanism seams may stop
 the batch and use `ConnectedWorldSessionV1` as the exact fallback.
@@ -488,7 +492,8 @@ model, tool condition, prompt, conversation identity, and game history.
 
 ## Live authored-room updates
 
-New MazeBench ASCII and vision runs use `next-entry-v1`. The editor's validated
+Only runs configured for `next-entry-v1` and still attached to the author's
+world receive live edits. New private releases stay pinned. The editor's validated
 PUT route publishes signed per-run room revisions under `world-updates/`.
 Unvisited rooms use the latest published revision; previously visited rooms do
 so on fresh physical entry or an explicit room command. The active board, reset
@@ -524,7 +529,9 @@ private runtime/world installations; never edit an installation after a run
 has used it. The canonical ASCII source is `render-ascii/v2`, installed under
 the old import paths only inside a new private release. Main World benchmark
 gameplay comes from `benchmarking/v2/runtime.mjs`, installed in the same way.
-Both hash markers enter the release engine inventory. The historical source trees remain unchanged.
+The release installs the current WASM, engine adapter and connected Play
+modules, including the portal rules, under their private v1 paths. Both hash
+markers enter the release engine inventory. The historical source trees remain unchanged.
 Old requests still go to their original owners. Release records live outside
 Git, and report/replay readers resolve each run's recorded installation.
 

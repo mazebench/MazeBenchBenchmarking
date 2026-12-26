@@ -50,7 +50,7 @@ parentPort.on("message", message => {
         const usage = await tokens.comparisonUsage(directory).catch(() => ({ records: [], metadata: {}, priceOptions: {}, telemetry: {} }));
         const summary = await readCheckpointJson(directory, 'summary.json');
         const timing = await charts.read(directory).catch(() => null);
-        value = { series: comparisonSeries(summary, usage.records, usage.metadata, usage.priceOptions, timing?.thinking.episodes),
+        value = { series: comparisonSeries(summary, usage.records, usage.metadata, usage.priceOptions, timing?.thinking.episodes, usage.telemetry.time_axis),
           totals: usage.telemetry.totals };
       } else if (kind === "charts") {
         const telemetry = await tokens.read(directory).catch(() => null);

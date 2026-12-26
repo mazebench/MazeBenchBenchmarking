@@ -96,9 +96,10 @@ test('Gemini pause cancels a pending retry before its owner receives resume', as
   assert.equal(f.resumes(), 0); assert.equal(f.c.status(id).state, 'paused');
 });
 
-test('Gemini automatically audits a rejected image read before resuming the same run', async t => {
+for (const kind of ['missing', 'shortened', 'expired']) test(`Gemini audits the ${kind} image path before resuming the same run`, async t => {
   const f = await fixture(t);
-  const missing = `ENOENT: no such file or directory, lstat '${f.directory}/vision-images/${'a'.repeat(64)}.png'`;
+  const missing = kind === 'expired' ? 'Board is no longer available.' : kind === 'shortened' ? 'Only recorded observation PNGs may be viewed.' :
+    `ENOENT: no such file or directory, lstat '${f.directory}/vision-images/${'a'.repeat(64)}.png'`;
   let repaired = 0;
   f.c.imageReadRepair = async ({ directory, assertInactive, apply }) => {
     assert.equal(directory, f.directory); assert.equal(apply, true);
@@ -111,6 +112,15 @@ test('Gemini automatically audits a rejected image read before resuming the same
   await f.c.tick(); assert.equal(f.c.status(id).state, 'waiting');
   f.advance(10); await f.c.tick();
   assert.equal(repaired, 1); assert.equal(f.resumes(), 1); assert.equal(f.c.status(id).state, 'watching');
+});
+
+test('a generic viewer failure without an integrity record cannot trigger a normal resume', async t => {
+  const f = await fixture(t);
+  await f.c.enroll(f.metadata);
+  await f.fail('Only recorded observation PNGs may be viewed.');
+  await f.c.tick(); f.advance(10); await f.c.tick();
+  assert.equal(f.resumes(), 0);
+  assert.equal(f.c.status(id).state, 'blocked');
 });
 
 test('ASCII coding off, legacy Python on, and Any language retry through the same owner', async t => {

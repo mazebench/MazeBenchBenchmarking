@@ -16,6 +16,7 @@ import { prepareBrowserModels } from "./browser-world.mjs";
 import { ThickEdges } from "./thick-edges.mjs";
 import { preparedWorldSurfaces } from "./prepared-world-surfaces.mjs";
 import { addOrangeWallContacts } from "./orange-wall-contacts.mjs";
+import { addPortalSpirals } from "../render/portal-spiral.mjs";
 import { ModelTruncateCaps } from "./model-truncate-caps.mjs";
 
 export class JoinedMazeRenderer extends ThreeMazeRendererV1 {
@@ -124,6 +125,7 @@ export class JoinedMazeRenderer extends ThreeMazeRendererV1 {
       data.specialPieces.filter(record => record.definition.kind !== "slope").forEach((record) => addPiece(this.content, record, addSpecialPiece));
     }
     addOrangeWallContacts(this.content, this.world, dimensions, height);
+    addPortalSpirals(this.content, this.world, dimensions, height);
     if (this.pickVoxels) {
       this.addNumberLabels(data.genericLabels, dimensions);
     }

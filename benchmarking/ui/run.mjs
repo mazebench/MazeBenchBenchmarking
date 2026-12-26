@@ -1,8 +1,7 @@
 import { createRunHeader } from "./run-header.mjs";
 import './pricing-link.mjs';
-import { RunVariantSwitcher } from "./run-variants.mjs";
+import { createRunFiles } from "./run-files.mjs";
 import { createOverviewCharts } from "./run-overview.mjs";
-import { codingMode, isPrimeDirect } from "../capabilities.mjs";
 import { heatmapVisits } from "./heatmap.mjs";
 import { modelLabel } from "./model-label.mjs";
 import { gemReplayFrames, gemFrameIndex, loadWorldGemLocations, gemCollectionLocations, replayGemLocations, indexedGemLocations, layoutGemMarkers } from "./gem-navigation.mjs";
@@ -19,7 +18,7 @@ import { renderIceLevelTimings } from "./ice-level-timings.mjs";
 const ids = [
   "world-update-status", "connection-status", "load-error", "error-copy", "run-content", "model-hero", "run-failure", "run-failure-reason", "retry-new-run",
   "model-monogram", "run-kicker", "run-title", "run-subtitle", "run-id", "run-status",
-  "pause-run", "resume-run", "stop-run", "delete-run", "pair-compare", "stat-actions", "stat-gems", "stat-rooms", "stat-cells",
+  "pause-run", "resume-run", "stop-run", "delete-run", "stat-actions", "stat-gems", "stat-rooms", "stat-cells",
   "stat-novelty", "stat-blocked", "stat-deaths", "stat-tokens", "board-room", "board-move",
   "board", "frame-first", "frame-previous", "frame-play", "frame-next", "frame-last",
   "frame-scrubber", "frame-position", "frame-source", "replay-speed", "heatmap", "heatmap-count", "novelty-value", "novelty-chart", "progress-value",
@@ -31,7 +30,7 @@ const ids = [
 ];
 const elements = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 const runHeader = createRunHeader(elements);
-const runVariants = new RunVariantSwitcher(elements["pair-compare"]);
+document.getElementById("pair-compare").remove();
 const overviewChartStatus = createOverviewCharts(elements);
 const replayModes = document.createElement("div");
 replayModes.className = "replay-modes";
@@ -54,6 +53,7 @@ const gemMapLegend = gemMapControls.querySelector(".gem-map-legend");
 let replayMode = "moves", gemFrames = [{ move: 0, gems: 0 }], gemFramesKey = null, gemFramesPending = null;
 let showGemLocations = false, gemLocations = null, gemCollectionKey = null, gemCollectionPending = null, gemMarkers = [];
 const runId = new URLSearchParams(location.search).get("id");
+const runFiles = createRunFiles(runId, api, elements);
 const compareHeatmap = document.getElementById("compare-heatmap");
 if (compareHeatmap && runId) compareHeatmap.href = `./compare.html?left=${encodeURIComponent(runId)}`;
 let currentRun = null;
@@ -72,9 +72,9 @@ let refreshPromise = null;
 let pollTimer = null;
 let analysisData = null, analysisKey = null, analysisBusy = false;
 let activityData = null, activityAt = 0, activityBusy = false;
-let interviewBusy = false, variantRuns = [], variantsAt = 0, variantsBusy = false;
+let interviewBusy = false;
 let resumeBusy = false, newRunBusy = false, resumeReadyTimer = null;
-let boardSignature = "", feedSignature = "", workspaceSignature = "", interviewSignature = "";
+let boardSignature = "", feedSignature = "", interviewSignature = "";
 let replayPlayer = null;
 let tokenUsage = null;
 const standardNumbers = new Intl.NumberFormat(), compactNumbers = new Intl.NumberFormat(undefined, { notation: "compact" });
@@ -82,7 +82,7 @@ const standardNumbers = new Intl.NumberFormat(), compactNumbers = new Intl.Numbe
 async function api(path, options = {}) {
   const response = await benchmarkFetch(path, {
     ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+    headers: { ...(options.method ? { "Content-Type": "application/json" } : {}), ...(options.headers || {}) }
   });
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(value.error || `Request failed (${response.status}).`);
@@ -573,38 +573,6 @@ function renderFeed(run) {
   }
 }
 
-function renderWorkspace(run) {
-  const signature = JSON.stringify([run.workspace_files, run.tools_enabled, run.capability_boundary_verified, run.isolation]);
-  if (signature === workspaceSignature) return;
-  workspaceSignature = signature;
-  elements["workspace-files"].replaceChildren();
-  elements["workspace-title"].textContent = codingMode(run) === "any" ? "Any-language workspace" : run.provider === "prime-agent" && !isPrimeDirect(run) ? "Prime workspace" : run.tools_enabled ? "Python workspace" : "Python unavailable";
-  const isolation = run.isolation || {};
-  elements["isolation-status"].textContent = !run.capability_boundary_verified
-    ? "legacy · not validated"
-    : run.provider === "prime-agent" && !isPrimeDirect(run) ? "Remote VM · framework-only network" : run.tools_enabled
-      ? isolation.verified ? "OS isolation · checked" : "isolation pending"
-      : "maze tools · checked";
-  const files = run.workspace_files || [];
-  if (!run.tools_enabled || !files.length) {
-    const empty = document.createElement("p");
-    empty.className = "panel-empty";
-    empty.textContent = run.provider === "prime-agent" && !isPrimeDirect(run) ? "Files stay inside the remote Prime sandbox and are not mirrored here. Pausing retains them; stopping ends the sandbox." : run.tools_enabled ? "The model has not written any files." : "This condition has no writable workspace.";
-    elements["workspace-files"].append(empty);
-    return;
-  }
-  for (const file of files) {
-    const row = document.createElement("div");
-    row.className = "file-row";
-    const name = document.createElement("span");
-    const size = document.createElement("span");
-    name.textContent = file.path || file.name || "file";
-    size.textContent = `${formatNumber(file.bytes ?? file.size ?? 0)} B`;
-    row.append(name, size);
-    elements["workspace-files"].append(row);
-  }
-}
-
 function interviewMessage(message) {
   const article = document.createElement("article");
   article.className = `interview-message ${message.role === "assistant" ? "model" : "user"}`;
@@ -781,7 +749,7 @@ function renderResumeControls(run) {
   }
 }
 
-function renderRun(run, allRuns, interviewLibrary, interview) {
+function renderRun(run, interviewLibrary, interview) {
   if (elements["world-update-status"]) {
     elements["world-update-status"].hidden = !run.world_updates;
     elements["world-update-status"].textContent = `Live room edits · apply on fresh entry · ${run.world_revision || 0} published edits received`;
@@ -863,7 +831,7 @@ function renderRun(run, allRuns, interviewLibrary, interview) {
   gemMapControls.hidden = numberedWorld(run);
   elements.heatmap.setAttribute("aria-label", run.world === "slotski" ? "Top-left positions of selected blocks after actions" : "Heatmap of positions visited");
   if (runTabVisible("analysis")) drawProgress(run);
-  runVariants.update(run, allRuns);
+  runFiles.update(run);
   renderInterview(interviewLibrary, interview);
   elements["connection-status"].textContent = run.runner_active ? "Live" : "Saved run";
   elements["connection-status"].classList.remove("error");
@@ -898,6 +866,7 @@ function setChartStatus(message = "") {
 
 async function refreshSection() {
   if (!currentRun || document.hidden) return;
+  if (runTabVisible("files")) return runFiles.refresh();
   if (runTabVisible("overview")) {
     fitBoard();
     if (replayMode === "gems") await refreshGemFrames().catch(() => {});
@@ -923,14 +892,14 @@ async function refreshSection() {
   if (runTabVisible("activity")) {
     if (activityBusy) return;
     if (activityData && Date.now() - activityAt < (currentRun.runner_active ? 3000 : 30000)) {
-      renderFeed(activityData); renderWorkspace({ ...currentRun, ...activityData }); return;
+      renderFeed(activityData); return;
     }
     activityBusy = true;
     const status = document.getElementById("activity-status");
     status.hidden = false; status.textContent = "Loading recent activity…";
     try {
       activityData = await api(`/api/benchmark/v1/runs/${encodeURIComponent(runId)}?view=activity`); activityAt = Date.now();
-      renderFeed(activityData); renderWorkspace({ ...currentRun, ...activityData });
+      renderFeed(activityData);
       elements["final-message"].textContent = activityData.final_message || "No final model message.";
       status.hidden = true;
     } catch (error) { status.textContent = error.message; }
@@ -963,16 +932,8 @@ function refresh() {
   refreshPromise = (async () => {
     try {
       const run = await api(`/api/benchmark/v1/runs/${encodeURIComponent(runId)}?view=overview`);
-      renderRun(run, variantRuns, currentInterviewLibrary, currentInterview);
+      renderRun(run, currentInterviewLibrary, currentInterview);
       void refreshSection();
-      if (!variantsBusy && Date.now() - variantsAt > 30000) {
-        variantsAt = Date.now();
-        variantsBusy = true;
-        api("/api/benchmark/v1/runs?view=library")
-          .then(library => { variantRuns = library.runs || []; runVariants.update(currentRun, variantRuns); })
-          .catch(() => {})
-          .finally(() => { variantsBusy = false; });
-      }
     } catch (error) {
       if (!currentRun) showError(error);
       else { elements["connection-status"].textContent = "Connection lost · retrying"; elements["connection-status"].classList.add("error"); }

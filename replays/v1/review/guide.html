@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Room guide · MazeBench</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../../../render/v1/visual-effects.css">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./guide.css">
+</head>
+<body>
+  <header class="top">
+    <svg viewBox="0 0 32 32" width="29" height="29" fill="none" stroke="currentColor" stroke-width="3.3" aria-hidden="true">
+      <path d="M12 4H4v24h16V12h-8v8m16 8V4H20"/>
+    </svg>
+    <h1>Room guide</h1>
+    <a id="paths" hidden></a>
+    <select id="run" aria-label="Walkthrough"></select>
+    <span id="summary"></span>
+    <span id="version" class="push"></span>
+    <button id="csv">Routes CSV</button>
+    <button id="export">Export notes</button>
+  </header>
+  <div id="loading" role="status">Loading walkthrough…</div>
+  <main hidden>
+    <aside>
+      <div class="filters">
+        <div class="section"><strong>Rooms</strong><span id="total"></span><span class="push" id="reviews"></span></div>
+        <input type="search" id="search" placeholder="Find a room, e.g. NxK" aria-label="Find room">
+        <select id="filter" aria-label="Room list">
+          <option value="grid">All rooms</option>
+          <option value="route">In walkthrough order</option>
+          <option value="gems">Gem rooms</option>
+          <option value="skips">Skipped in this run</option>
+          <option value="returns">Multiple entrances</option>
+          <option value="flags">Flagged</option>
+          <option value="unseen">Unreviewed</option>
+        </select>
+      </div>
+      <nav id="rooms" aria-label="Rooms"></nav>
+      <p id="legend" class="hint">◆ Gem room · ↗ Physical exits<br>Counts cover the recorded routes.</p>
+    </aside>
+    <section class="detail">
+      <div class="section room-heading">
+        <h2 id="room"></h2>
+        <span id="portal"></span>
+        <button class="push" id="reset-view">Reset view</button>
+        <button id="flag" aria-pressed="false">⚑ Flag</button>
+        <button class="primary" id="done">Review &amp; next</button>
+      </div>
+      <article id="screen" aria-label="Room replay"></article>
+      <div class="section actions">
+        <button id="start" title="Start of walkthrough" aria-label="Start of walkthrough">↺</button>
+        <button id="back" aria-label="Previous command">−1</button>
+        <button class="primary" id="play">Play through</button>
+        <button id="forward" aria-label="Next command">+1</button>
+        <select id="speed" aria-label="Speed">
+          <option>0.5×</option><option selected>1×</option><option>2×</option><option>4×</option>
+          <option>8×</option><option>16×</option><option>32×</option>
+        </select>
+        <select id="gems" class="push" aria-label="Jump to a gem"></select>
+        <button id="approach" class="push" hidden>Play approach</button>
+      </div>
+      <div class="section tracking">
+        <strong id="progress-label"></strong>
+        <input type="range" id="timeline" min="0" step="1" value="0" aria-label="Whole walkthrough">
+        <span id="progress-gems"></span>
+      </div>
+      <div class="notes">
+        <label for="note">Room notes</label><input type="text" id="note" placeholder="Describe a shortcut or a change to test">
+        <span id="saved" role="status"></span>
+      </div>
+    </section>
+    <section class="routes" aria-label="Recorded routes">
+      <div id="now">
+        <div class="section"><strong id="visit-title">This visit</strong><button id="copy" class="push">Copy moves</button></div>
+        <p id="landing"></p>
+        <p id="destination"></p>
+        <p id="route-note"></p>
+        <div id="sequence" tabindex="0"></div>
+      </div>
+      <div class="section" id="list-title"><strong>Routes in this room</strong><span class="push" id="route-count"></span></div>
+      <div id="routes"></div>
+      <div class="references">
+        <span id="certainty"></span>
+        <a id="comparison" href="./">Compare runs ↗</a>
+        <a id="cuts" href="./?filter=cuts&amp;hide=reviewed" hidden>Top 10 cuts ↗</a>
+      </div>
+    </section>
+  </main>
+  <template id="board">
+    <div class="run-heading">
+      <strong class="name"></strong>
+      <div class="route-nav">
+        <button class="earlier" aria-label="Previous visit in this run">‹</button>
+        <select class="visits" aria-label="Select visit"></select>
+        <button class="later" aria-label="Next visit in this run">›</button>
+      </div>
+    </div>
+    <div class="stage"><canvas></canvas><div class="load" role="status"></div></div>
+    <div class="transport">
+      <div class="section">
+        <button class="single" aria-label="Play this visit">▶</button>
+        <input type="range" class="seek" aria-label="Seek visit" min="0" max="1" value="0" step="any">
+        <span class="action"></span>
+        <span class="step"></span>
+      </div>
+      <div class="section facts">
+        <label>Command <input class="command" type="number" step="1" min="0"></label>
+        <span class="outcome push"></span>
+      </div>
+      <div class="marks"></div>
+    </div>
+  </template>
+  <script type="module" src="./guide.mjs"></script>
+</body>
+</html>

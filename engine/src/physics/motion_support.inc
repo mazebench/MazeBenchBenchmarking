@@ -139,9 +139,22 @@ bool OrangeButtonSharesCellWith(
   return false;
 }
 
-// A singleton player has no rigid-object record. Bridge its top contact to
-// its moving support so cargo can inherit the same proposal through it.
-// A blocked player stays behind, and cannot transmit that carry.
+// A singleton player has no rigid-object record. For a multi-cell player,
+// the representative index obeys the same collision rules as every member.
+bool IsSingletonPlayerVoxel(int32_t index, int32_t player_index) {
+  return index >= 0 && index == player_index && g_voxel_object[index] < 0;
+}
+
+// Clone components are proposed front to back within a single command tick.
+// Losing support during an earlier proposal only arms a fall for the next
+// tick. The incoming component may refill the support before that happens.
+bool FallingObjectCanVacate(int32_t object) {
+  return object >= 0 && g_object_falling[object] != 0 &&
+      !ActiveWorkspace().clone_command_tick_active;
+}
+
+// Bridge a singleton player's top contact to its moving support so cargo
+// inherits the same proposal. A blocked player cannot transmit that carry.
 int32_t MovingPlayerCarrier(
     Voxel* voxels, int32_t player_index, int32_t width, int32_t height) {
   if (player_index < 0 || g_voxel_object[player_index] >= 0 ||
@@ -183,15 +196,14 @@ int32_t MovingSupportBelowObject(
     return moving_objects == nullptr ? g_moving_objects[support] != 0
         : (moving_objects[support / 64] & (uint64_t{1} << (support % 64))) != 0;
   };
-  // A mounted fixture participates in the carrier footprint of its complete
-  // rigid assembly. If that fixture is resting on a moving body, the mount
-  // transmits the carry even when another part of the assembly also has a
-  // stationary foothold.
+  // A folded side plate can be above a moving platform while its box
+  // stands on a different ledge (MxA). Only the extended plate transmits
+  // that carry. The attachment check below still makes the folded plate
+  // follow the box when the box itself moves.
   for (int32_t lift_object = 0; lift_object < g_object_count; ++lift_object) {
     const int32_t fixture = g_object_head[lift_object];
-    if (fixture >= 0 && voxels[fixture].role == kOrangeButtonRole) {
-      continue;
-    }
+    if (fixture < 0 || voxels[fixture].role == kOrangeButtonRole ||
+        IsFoldedSideLift(voxels[fixture])) continue;
     if (!PlayerLiftIsAttachedToObject(
             voxels, lift_object, object, width, height)) {
       continue;
@@ -240,17 +252,18 @@ int32_t MovingSupportBelowObject(
     if (support < 0) continue;
     if (PlayerLiftContactIsActor(voxels, member, support)) continue;
     if (g_voxel_object[support] == object) continue;
-    if (!carry_from_player && support == player_index &&
+    const bool singleton = IsSingletonPlayerVoxel(support, player_index);
+    if (!carry_from_player && singleton &&
         player_carrier >= 0 && player_carrier != object) {
       moving_support = player_carrier;
       continue;
     }
-    if (support == player_index && player_is_vacating && !carry_from_player) {
+    if (singleton && player_is_vacating && !carry_from_player) {
       // The player's old cell is not a stationary foothold during a shared
       // motion tick. A moving box beneath another foot may carry this rider.
       continue;
     }
-    if (carry_from_player && support == player_index) {
+    if (carry_from_player && singleton) {
       moving_support = -2;
       continue;
     }
@@ -325,11 +338,12 @@ void BuildCarriedObjects(
     const int32_t player_carrier = bridge_player_rider
         ? MovingPlayerCarrier(voxels, player_index, width, height) : -1;
     for (int32_t object = 0; object < g_object_count; ++object) {
+      // A trailing clone may already have stepped into the player's source
+      // cell. Its cargo has moved too. Never let the player pick that stack
+      // up again while the two actors temporarily share a spatial key.
       if (g_moving_objects[object] != 0 || g_rejected_carriers[object] != 0 ||
           (carry_from_player &&
            ActiveWorkspace().clone_command_tick_active &&
-           (g_object_kind[object] == kCloneObject ||
-            g_object_kind[object] == kPlayerObject) &&
            g_clone_command_moved[object] != 0) ||
           !ObjectIsActive(voxels, object, width, height)) {
         continue;
@@ -341,10 +355,35 @@ void BuildCarriedObjects(
         g_moving_objects[object] = 1;
         g_carried_objects[object] = 1;
         g_carrier_parent[object] = carrier;
+        // The next pass checks the destination of any player standing on
+        // this passenger. Give it the carrier's proposal now, before that
+        // check can see a displacement left by an unrelated command.
+        if (bridge_player_rider && carrier >= 0) {
+          g_object_dx[object] = g_object_dx[carrier];
+          g_object_dy[object] = g_object_dy[carrier];
+          g_object_dz[object] = g_object_dz[carrier];
+        }
         changed = true;
       }
     }
   }
+}
+
+// An earlier clone proposal can already have claimed the player's
+// departing cell, while the support index still returns the player.
+bool PlayerCellIsFreeAfterDeparture(
+    Voxel* voxels, int32_t player_index) {
+  if (!ActiveWorkspace().clone_command_tick_active) return true;
+  const Voxel& player = voxels[player_index];
+  for (int32_t object = 0; object < g_object_count; ++object) {
+    for (int32_t member = g_object_head[object]; member >= 0;
+         member = g_next_object_voxel[member]) {
+      const Voxel& voxel = voxels[member];
+      if (voxel.x == player.x && voxel.y == player.y &&
+          voxel.z == player.z && !IsPassThroughVoxel(voxel)) return false;
+    }
+  }
+  return true;
 }
 
 bool ResolveCarriedCollisions(
@@ -356,6 +395,7 @@ bool ResolveCarriedCollisions(
     int32_t width,
     int32_t height,
     bool allow_push,
+    bool player_is_vacating,
     bool& added_mandatory) {
   bool changed = false;
   for (int32_t object = 0; object < g_object_count; ++object) {
@@ -372,8 +412,9 @@ bool ResolveCarriedCollisions(
       }
       const int32_t occupant = FindVoxelAt(
           voxels, next_x, next_y, voxel.z + dz, width, height);
-      if (occupant < 0 || occupant == player_index ||
-          g_voxel_object[occupant] == object) {
+      if (occupant < 0 || g_voxel_object[occupant] == object ||
+          (player_is_vacating && IsSingletonPlayerVoxel(occupant, player_index) &&
+           PlayerCellIsFreeAfterDeparture(voxels, player_index))) {
         continue;
       }
       if (g_object_kind[object] == kMechanismObject &&
@@ -382,7 +423,7 @@ bool ResolveCarriedCollisions(
       }
       const int32_t other = g_voxel_object[occupant];
       if (other >= 0 && g_moving_objects[other] != 0) continue;
-      if (other >= 0 && g_object_falling[other] != 0) {
+      if (FallingObjectCanVacate(other)) {
         // A falling occupant vacates this source cell in the synchronized
         // vertical part of the tick.
         continue;
@@ -467,6 +508,7 @@ void TranslateObjectsCarriedByPlayerOneStep(
             width,
             height,
             false,
+            true,
             added_mandatory)) {
       break;
     }

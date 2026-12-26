@@ -68,8 +68,9 @@ struct MotionState {
   uint8_t horizontal_momentum[kVoxelCapacity];
   uint8_t falling[kVoxelCapacity];
   // Bit 0 arms gravity. Bit 7 queues an actor's horizontal lift entry for the
-  // next tick. Bit 5 queues a vacated blocked lift's next-tick retry. These
-  // are continuation state, never authored room properties.
+  // next tick. Bit 5 queues a vacated blocked lift's next-tick retry. Bit 4
+  // marks an orange wall blocked for this command. These are continuation
+  // state, never authored room properties.
   uint8_t gravity_armed[kVoxelCapacity];
 };
 

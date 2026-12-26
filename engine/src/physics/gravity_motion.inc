@@ -1,4 +1,26 @@
-void AdvanceUnmovedGravityOneStep(
+// Slopes give simultaneous bodies different directions and vertical deltas.
+// A reverse lookup from one representative direction misses a descending
+// actor landing in the same cell as a falling crate.
+bool MovingBodyTargetsCell(
+    Voxel* voxels, int32_t count, int32_t x, int32_t y, int32_t z,
+    bool include_previous_components = false) {
+  for (int32_t object = 0; object < g_object_count; ++object) {
+    const bool moved = include_previous_components &&
+        ActiveWorkspace().clone_command_tick_active && g_clone_command_moved[object] != 0;
+    if (g_moving_objects[object] == 0 && !moved) continue;
+    for (int32_t member = g_object_head[object]; member >= 0;
+         member = g_next_object_voxel[member]) {
+      const Voxel& from = voxels[member];
+      if (from.x + (moved ? 0 : g_object_dx[object]) == x &&
+          from.y + (moved ? 0 : g_object_dy[object]) == y &&
+          from.z + (moved ? 0 : g_object_dz[object]) == z &&
+          VoxelBlocksSpace(voxels, count, member)) return true;
+    }
+  }
+  return false;
+}
+
+bool AdvanceUnmovedGravityOneStep(
     Voxel* voxels,
     int32_t count,
     int32_t width,
@@ -7,7 +29,9 @@ void AdvanceUnmovedGravityOneStep(
     int32_t dx,
     int32_t dy,
     bool player_moves_horizontally,
-    bool immediate_support_loss = false) {
+    bool immediate_support_loss = false,
+    const Voxel* player_target = nullptr,
+    int32_t dz = 0) {
   bool found_pending = false;
   for (int32_t object = 0; object < g_object_count; ++object) {
     g_pending_fall[object] = 0;
@@ -34,16 +58,17 @@ void AdvanceUnmovedGravityOneStep(
       g_object_falling[object] = 0;
       continue;
     }
-    if (g_object_falling[object] == 0) {
+    if (g_object_falling[object] == 0 || ActiveWorkspace().clone_command_tick_active) {
       // Support loss starts a fall. Its first one-voxel displacement is
-      // proposed on the next synchronized movement tick.
+      // proposed on the next synchronized movement tick. A flag set by an
+      // earlier clone in this same tick does not count as an earlier tick.
       g_object_falling[object] = 1;
       continue;
     }
     g_pending_fall[object] = 1;
     found_pending = true;
   }
-  if (!found_pending) return;
+  if (!found_pending) return true;
 
   // Falling bodies form simultaneous vertical proposals. A body may enter a
   // cell vacated by another falling body, but never one retained this tick.
@@ -62,20 +87,25 @@ void AdvanceUnmovedGravityOneStep(
         const int32_t target_x = voxels[member].x;
         const int32_t target_y = voxels[member].y;
         const int32_t target_z = voxels[member].z - 1;
-        const int32_t horizontal_source = FindVoxelAt(
+        // A ramp step sweeps the old row and enters a different row.
+        // Reserve both for the player and any carried objects.
+        const int32_t horizontal_source = immediate_support_loss ? -1 : FindVoxelAt(
             voxels,
             target_x - dx,
             target_y - dy,
             target_z,
             width,
             height);
-        if ((horizontal_source >= 0 &&
+        if (((immediate_support_loss || dz != 0) &&
+             MovingBodyTargetsCell(voxels, count, target_x, target_y, target_z)) ||
+            (horizontal_source >= 0 &&
              g_voxel_object[horizontal_source] >= 0 &&
              g_moving_objects[g_voxel_object[horizontal_source]] != 0) ||
             (player_moves_horizontally && player_index >= 0 &&
-             voxels[player_index].x + dx == target_x &&
-             voxels[player_index].y + dy == target_y &&
-             voxels[player_index].z == target_z)) {
+             (player_target ? player_target->x : voxels[player_index].x + dx) == target_x &&
+             (player_target ? player_target->y : voxels[player_index].y + dy) == target_y &&
+             ((player_target ? player_target->z : voxels[player_index].z) == target_z ||
+              (dz != 0 && static_cast<int64_t>(voxels[player_index].z) + dz == target_z)))) {
           // Horizontal motion wins a same-cell race. The descending body
           // remains above the incoming support and is caught this tick.
           blocked = true;
@@ -101,6 +131,18 @@ void AdvanceUnmovedGravityOneStep(
         break;
       }
       if (blocked) {
+        // A horizontal proposal may have relied on this body falling out
+        // of its way. If the fall loses the destination race, the body
+        // retains every source cell. Reject the transaction before moving
+        // either body if even one of those cells would now be occupied.
+        for (int32_t member = g_object_head[object]; member >= 0;
+             member = g_next_object_voxel[member]) {
+          const Voxel& source = voxels[member];
+          if (VoxelBlocksSpace(voxels, count, member) &&
+              MovingBodyTargetsCell(voxels, count, source.x, source.y, source.z)) {
+            return false;
+          }
+        }
         g_pending_fall[object] = 0;
         g_object_falling[object] = 0;
         changed = true;
@@ -136,7 +178,7 @@ void AdvanceUnmovedGravityOneStep(
     if (disappears) g_object_falling[object] = 0;
     moved = true;
   }
-  if (!moved) return;
+  if (!moved) return true;
   BuildSpatialIndex(voxels, count, width, height);
   // Clear momentum for bodies that landed on support which will remain after
   // the horizontal half of this tick. Propagate from the bottom upward so a
@@ -170,6 +212,7 @@ void AdvanceUnmovedGravityOneStep(
       }
     }
   }
+  return true;
 }
 
 void MarkObjectsForDeferredGravity(

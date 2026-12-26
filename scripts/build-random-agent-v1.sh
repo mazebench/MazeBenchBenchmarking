@@ -101,6 +101,7 @@ ZIG_GLOBAL_CACHE_DIR="$project_root/.zig-global-cache" \
   -Wl,--export=random_agent_trail_cell \
   -Wl,--export=random_agent_current_room \
   -Wl,--export=random_agent_reached_room_word \
+  -Wl,--export=random_agent_portals \
   -Wl,--export=random_agent_collected_goal_word \
   -Wl,--export=random_agent_collected_goal_count \
   -Wl,--export=random_agent_teleports \

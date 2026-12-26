@@ -6,18 +6,22 @@ TickResult step_command_tick(
     int32_t width,
     int32_t height,
     int32_t direction) {
-  if (workspace == nullptr || state == nullptr || voxels == nullptr) {
+  // Cycle tracking reads the input before step_tick can check its bounds.
+  if (workspace == nullptr || state == nullptr || voxels == nullptr ||
+      count < 0 || count > kVoxelCapacity || state->version != kMotionStateVersion) {
     return TickResult::kInvalid;
   }
   CommandCycleTracker& tracker = g_command_cycle_tracker;
-  if (tracker.pending_rollback && tracker.source_state == state &&
-      tracker.source_voxels == voxels && tracker.count == count) {
-    RestoreCycleBaseline(workspace, tracker, state, voxels);
-    return TickResult::kComplete;
-  }
   if (state->direction < 0) {
+    // A reset can reuse both buffer addresses while abandoning a repeat
+    // frame. It must start fresh before considering a pending rollback.
     BeginCommandCycleTracking(
         workspace, state, voxels, count, width, height, direction);
+  } else if (tracker.pending_rollback && tracker.source_state == state &&
+             tracker.source_voxels == voxels && tracker.count == count &&
+             state->cycle_repeat_tick == state->tick) {
+    RestoreCycleBaseline(workspace, tracker, state, voxels);
+    return TickResult::kComplete;
   }
 
   const int32_t before_tick = state->tick;
@@ -26,6 +30,10 @@ TickResult step_command_tick(
       workspace, state, voxels, count, width, height, direction);
   if (!tracker.enabled || tracker.source_state != state ||
       tracker.source_voxels != voxels) {
+    return result;
+  }
+  if (result == TickResult::kInvalid || result == TickResult::kNoPlayer) {
+    tracker.enabled = false;
     return result;
   }
   WorkspaceScope post_tick_workspace_scope(workspace);
@@ -65,9 +73,6 @@ TickResult step_command_tick(
       return TickResult::kMore;
     }
   }
-  if (result == TickResult::kComplete || result == TickResult::kInvalid ||
-      result == TickResult::kNoPlayer) {
-    tracker.enabled = false;
-  }
+  if (result == TickResult::kComplete) tracker.enabled = false;
   return result;
 }

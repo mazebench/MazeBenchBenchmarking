@@ -1,19 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { instantiateMazeBenchEngineV1 } from '../engine/v1/engine.mjs';
+import { instantiateMazeBenchEngineV1 } from '../engine/current/engine.mjs';
+import { ENGINE_WASM_SHA256 } from '../engine/current/build-info.mjs';
+import { parseReplay } from '../replays/v1/import.mjs';
 import { SolutionsModel, worldFingerprint } from '../solutions/v1/model.mjs';
 import { searchRoute } from '../solutions/v1/search.mjs';
 import { planRoute } from '../solutions/v1/route-search.mjs';
 import { createNativeRoomSearch } from '../solutions/v1/native-search.mjs';
 import { compileFullSolution, setupCommands } from '../solutions/v1/full-solution.mjs';
 import { playSolutionFrames } from '../solutions/v1/animation.mjs';
-import { DEFAULT_PLAY_FRAME_DELAY_MS } from '../play/v1/play-session.mjs';
-const blocks=[{id:'floor',roleId:'floor',visual:{kind:'floor'}},{id:'wall',roleId:'solid',visual:{kind:'cube'}},{id:'player',roleId:'player',visual:{kind:'cube'}},{id:'gem',roleId:'goal',visual:{kind:'model'}},{id:'block',roleId:'movable',visual:{kind:'cube'}},{id:'ice',roleId:'ice',visual:{kind:'floor'}}];
+import { DEFAULT_PLAY_FRAME_DELAY_MS } from '../play/current/play-session.mjs';
+const blocks=[{id:'floor',roleId:'floor',visual:{kind:'floor'}},{id:'wall',roleId:'solid',visual:{kind:'cube'}},{id:'player',roleId:'player',visual:{kind:'cube'}},{id:'gem',roleId:'goal',visual:{kind:'model'}},{id:'block',roleId:'movable',visual:{kind:'cube'}},{id:'ice-floor',roleId:'ice',visual:{kind:'floor'}}];
 function room(fileName,position,columnIndex,objects=[]){return {fileName,position,columnIndex,rowIndex:0,width:4,height:3,objects:[...Array.from({length:12},(_,i)=>({blockId:'floor',x:i%4,y:Math.floor(i/4),z:0})),{blockId:'player',x:1,y:1,z:0},...objects]};}
 function world(){return {rooms:[room('a.json',['H','I'],0,[{blockId:'gem',x:2,y:1,z:0}]),room('b.json',['I','I'],1,[{blockId:'gem',x:2,y:1,z:0}])],blocks,columns:['H','I'],rows:['I'],roomWidth:4,roomHeight:3};}
-async function create(w=world(),startRoom=null){const engine=await instantiateMazeBenchEngineV1(await readFile(new URL('../engine/v1/voxel_physics.wasm',import.meta.url)));return new SolutionsModel(engine,w,await worldFingerprint(w),startRoom);}
+async function create(w=world(),startRoom=null){const engine=await instantiateMazeBenchEngineV1(await readFile(new URL('../engine/current/voxel_physics.wasm',import.meta.url)));return new SolutionsModel(engine,w,await worldFingerprint(w),startRoom);}
 async function nativeEngine(){return instantiateMazeBenchEngineV1(await readFile(new URL('../solutions/v1/solutions-solver.wasm',import.meta.url)));}
+// From the default A start, land on B's spiral and walk back to the entrance
+// so any subsequent room command really is a separate jump.
+const reachBPortal = ['right','right','right','right','left'];
+
+test('standalone full solutions keep the engine, world and portal rule alongside replayable commands',async()=>{
+ const m=await create();await m.applyRoute(reachBPortal);
+ m.resume('start:b.json');await m.applyRoute(['right']);
+ const full=await compileFullSolution(m);
+ for(const saved of [m.save(),m.export(),full]){
+   assert.equal(saved.engine,ENGINE_WASM_SHA256);
+   assert.equal(saved.fingerprint,await worldFingerprint(world()));
+   assert.equal(saved.roomCommandRule,'portal-v1');
+ }
+ const replay=parseReplay(JSON.stringify(full));
+ assert.equal(replay.start,'HxI');
+ assert.deepEqual(replay.commands.map(c=>c.direction??'room '+c.room),full.commands);
+ const edited=world();edited.rooms[1].objects.find(o=>o.blockId==='player').x++;
+ assert.notEqual(await worldFingerprint(edited),full.fingerprint);
+});
 
 test('a different authored starting room stays the root through save, import, clear, and full solution',async()=>{
  const m=await create(world(),'b.json');
@@ -35,7 +56,7 @@ test('a different authored starting room stays the root through save, import, cl
 
 test('Solutions animates every Ice tick across rooms without retaining traces in saved history',async()=>{
  const w=world();w.rooms.push(room('c.json',['J','I'],2));
- for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice';}
+ for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice-floor';}
  w.rooms[2].objects.push({blockId:'wall',x:3,y:1,z:0});
  for(const route of [false,true]){
   const m=await create(w),before=m.save(),frames=[];
@@ -104,7 +125,7 @@ test('bounded/cancelled searches and failed replays cannot mutate the project or
  await assert.rejects(searchRoute(m,{kind:'location',room:'a.json',x:99,y:0}),/valid target/);
 });
 test('resume identity keeps mechanism state and the gem ledger separate',async()=>{
- const m=await create();const a=structuredClone(m.current),b=structuredClone(a);b.state.objects[0].blockId='ice';assert.notEqual(m.key(a),m.key(b));
+ const m=await create();const a=structuredClone(m.current),b=structuredClone(a);b.state.objects[0].blockId='ice-floor';assert.notEqual(m.key(a),m.key(b));
  const c=structuredClone(a);c.collected=['some-gem'];assert.notEqual(m.key(a),m.key(c));
  const modified=world();modified.rooms[0].objects[0].blockId='wall';assert.notEqual(await worldFingerprint(modified),m.fingerprint);
 });
@@ -119,7 +140,7 @@ test('native gem planning crosses from H×I and verifies its proposed moves with
 
 test('ice crossings preserve entrances and count only gems collected by the engine after settling',async()=>{
  const w=world();w.rooms.push(room('c.json',['J','I'],2));w.columns.push('J');
- for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice';}
+ for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice-floor';}
  w.rooms[0].objects.push({blockId:'gem',x:3,y:1,z:0});w.rooms[1].objects.push({blockId:'gem',x:1,y:1,z:0});w.rooms[2].objects.push({blockId:'wall',x:3,y:1,z:0},{blockId:'gem',x:2,y:1,z:0});
  const m=await create(w);await m.move('right');assert.equal(m.current.room,'c.json');assert.equal(m.verifiedRooms.size,2);assert.equal(m.verifiedGems.size,1,'passing over a gem during an ice slide is not a collection');
  const entrance=m.spots.get(m.source);assert.deepEqual(entrance.entry,{x:0,y:1,z:0});assert.deepEqual(m.position(entrance.state),{x:2,y:1,z:0});assert.deepEqual(entrance.path,['right']);
@@ -209,7 +230,7 @@ test('blocked entrances do not discard the native frontier after 32 boundary can
 
 test('native proposals use the real settled state when Ice carries the player through two seams',async()=>{
  const w=world();w.rooms.push(room('c.json',['J','I'],2));
- for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice';}
+ for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice-floor';}
  w.rooms[2].objects.push({blockId:'wall',x:3,y:1,z:0},{blockId:'gem',x:2,y:1,z:0});
  const m=await create(w),native=await nativeEngine(),result=await planRoute(m,native,{kind:'gem'});
  assert.equal(result.status,'found');await m.applyRoute(result.actions);assert.equal(m.verifiedRooms.size,2);assert.equal(m.verifiedGems.size,1);
@@ -273,7 +294,7 @@ test('undo restores full moving-object state, not just the player coordinate',as
 
 test('undo deletes the settled room proof from a continuous Ice move without proving intermediate rooms',async()=>{
  const w=world();w.rooms.push(room('c.json',['J','I'],2));
- for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice';}
+ for(const r of w.rooms){r.objects=r.objects.filter(o=>o.blockId!=='gem');for(const o of r.objects)if(o.blockId==='floor'&&o.y===1)o.blockId='ice-floor';}
  w.rooms[2].objects.push({blockId:'wall',x:3,y:1,z:0},{blockId:'gem',x:2,y:1,z:0});
  const m=await create(w),before=m.save();await m.move('right');assert.equal(m.verifiedRooms.size,2);assert.equal(m.verifiedGems.size,1);
  assert.deepEqual([...m.roomProofs.keys()],['a.json','c.json']);
@@ -285,34 +306,38 @@ test('spawn setup stacks exact move prefixes back to the game or authored room s
  await m.applyRoute(['up']);const saved=m.source;
  assert.deepEqual(m.spawnRecipe(entrance),{base:'game',room:'a.json',actions:['right','right','right']});
  assert.deepEqual(m.spawnRecipe(saved).actions,['right','right','right','up']);
+ await m.applyRoute(['down','right']);
  m.restoreSpot('start:b.json');await m.applyRoute(['up','right']);
  assert.deepEqual(setupCommands(m,m.spawnRecipe(m.source)),['room IxI','up','right']);
  const restored=await create();await restored.restore(m.save());assert.deepEqual(restored.spawnRecipe(restored.source),m.spawnRecipe(m.source));
 });
 
 test('full solution joins room-start runs with go-to-room and a permanent gem ledger',async()=>{
- const m=await create();await m.applyRoute(['right','right','right']);m.restoreSpot('start:b.json');await m.applyRoute(['right']);
+ const m=await create();await m.applyRoute(reachBPortal);m.resume('start:b.json');await m.applyRoute(['right']);
  const before=m.save(),full=await compileFullSolution(m);
- assert.equal(full.complete,true);assert.deepEqual(full.commands,['right','right','right','room IxI','right']);
+ assert.equal(full.complete,true);assert.deepEqual(full.commands,[...reachBPortal,'room IxI','right']);
  assert.equal(full.gems.length,2);assert.equal(full.rooms.length,2);assert.equal(full.roomCommands,1);assert.deepEqual(m.save(),before);
 });
 
 test('full solution expands saved room-spawn setup when stacking a later run',async()=>{
- const m=await create();await m.applyRoute(['right','right','right']);
+ const m=await create();await m.applyRoute(reachBPortal);
  m.restoreSpot('start:b.json');await m.applyRoute(['up','right']);const spawn=m.source;
  m.restoreSpot('start:a.json');await m.applyRoute(['up']);
  m.restoreSpot(spawn);await m.applyRoute(['down']);
  const full=await compileFullSolution(m);assert.equal(full.complete,true);
- assert.deepEqual(full.commands,['right','right','right','room IxI','up','right','room HxI','up','room IxI','up','right','down']);
+ assert.deepEqual(full.commands,[...reachBPortal,'room IxI','up','right','room HxI','up','room IxI','up','right','down']);
  assert.equal(full.gems.length,2);assert.equal(full.runs.at(-1).setupCommands,3);
  assert(full.commands.every(command=>['up','right','down','left'].includes(command)||command.startsWith('room ')));
 });
 
-test('room-start runs wait for physical discovery; unreachable plans are reported separately',async()=>{
+test('a pending room command requires an earned portal even when a branch has visited the room',async()=>{
  const m=await create();m.restoreSpot('start:b.json');await m.applyRoute(['right']);
  const partial=await compileFullSolution(m);assert.equal(partial.complete,false);assert.equal(partial.blockedRuns.length,1);assert.deepEqual(partial.commands,[]);assert.equal(partial.gems.length,0);
  m.restoreSpot('start:a.json');await m.applyRoute(['right','right','right']);
- const full=await compileFullSolution(m);assert.equal(full.complete,true);assert.deepEqual(full.runs.map(r=>r.id),['route:2','route:1']);assert.equal(full.gems.length,2);
+ const visited=await compileFullSolution(m);assert.equal(visited.complete,false);assert.deepEqual(visited.rooms,['a.json','b.json']);assert.deepEqual(visited.unlockedRooms,['a.json']);
+ assert.match(visited.blockedRuns[0].reason,/portal in I×I/);
+ await m.applyRoute(['right','left']);
+ const full=await compileFullSolution(m);assert.equal(full.complete,true);assert.deepEqual(full.runs.map(r=>r.id),['route:2','route:3','route:1']);assert.equal(full.gems.length,2);
 });
 
 test('saved spawns in rooms without authored starts expand through their entering moves',async()=>{
@@ -350,26 +375,124 @@ test('full compilation fails closed on a non-replayable run and never mutates th
  await assert.rejects(compileFullSolution(m,{cancelled:()=>true}),/cancelled/);assert.deepEqual(m.save(),before);
 });
 
-test('only visited room starts and automatic entrances can be selected',async()=>{
+test('a physical entrance may be resumed before the portal is unlocked',async()=>{
  const m=await create(),before=m.save();
- assert.throws(()=>m.resume('start:b.json'),/visited room/);assert.deepEqual(m.save(),before);
+ assert.throws(()=>m.resume('start:b.json'),/spiral/);assert.deepEqual(m.save(),before);
  await m.applyRoute(['up'],'Location route');const endpoint=m.source;
- assert.equal(m.spots.get(endpoint).kind,'endpoint');assert.throws(()=>m.resume(endpoint),/start or entrance/);
+ assert.equal(m.spots.get(endpoint).kind,'endpoint');assert.throws(()=>m.resume(endpoint),/unlocked portal or a saved entrance/);
  assert.deepEqual(m.snapshot().spots.filter(s=>s.accessible).map(s=>s.id),['start:a.json']);
  m.resume('start:a.json');await m.applyRoute(['right','right','right']);
  const entrance=m.source;assert.equal(m.spots.get(entrance).kind,'entrance');assert.equal(m.canResume(entrance),true);
- assert.deepEqual(m.snapshot().visitedRooms,['a.json','b.json']);m.resume('start:b.json');
+ assert.deepEqual(m.snapshot().visitedRooms,['a.json','b.json']);
+ assert.throws(()=>m.resume('start:b.json'),/spiral/);
+ assert(!m.export().spawnSetups.some(s=>s.id==='start:b.json'));
+ m.resume(entrance);await m.move('right');m.resume('start:b.json');
  assert.deepEqual(m.position(m.current.state),{x:1,y:1,z:0});assert.equal(m.current.collected.length,1);
  assert(m.snapshot().spots.find(s=>s.id==='start:b.json').accessible);
  assert(!m.export().spawnSetups.some(s=>s.id===endpoint));
 });
 
+test('walking under a raised portal cannot unlock it',async()=>{
+ const w=world(), destination=w.rooms[1];
+ destination.objects.find(o=>o.blockId==='player').z=2;
+ destination.objects.push({blockId:'wall',x:1,y:1,z:1});
+ const m=await create(w);
+ await m.applyRoute(Array(4).fill('right'));
+ assert.deepEqual(m.position(m.current.state),{x:1,y:1,z:0});
+ assert.deepEqual(m.snapshot().visitedRooms,['a.json','b.json']);
+ assert.deepEqual(m.snapshot().unlockedRooms,['a.json']);
+ assert.throws(()=>m.resume('start:b.json'),/spiral/);
+ assert.deepEqual((await compileFullSolution(m)).unlockedRooms,['a.json']);
+});
+
+test('landing on a spiral is saved immediately, reloads, and undo removes the only proof',async()=>{
+ const m=await create();await m.applyRoute(['right','right','right']);
+ const entrance=m.save(), message=await m.move('right');
+ assert.match(message.message,/Portal unlocked/);
+ assert.equal(m.pending.length,0);
+ assert.deepEqual(m.snapshot().unlockedRooms,['a.json','b.json']);
+ const restored=await create();await restored.restore(m.save());
+ assert.equal(restored.canResume('start:b.json'),true);
+ await restored.undo();
+ assert.deepEqual(restored.save(),entrance);
+ assert.equal(restored.canResume('start:b.json'),false);
+ assert.equal(restored.visitedRooms.has('b.json'),true);
+ assert.equal(restored.spots.get('start:b.json').proven,false);
+});
+
+test('a saved entrance preserves a crossing push, and only the activated portal restores the original crate',async()=>{
+ const w=world();w.blocks=[...blocks,{id:'crate',roleId:'pushable',visual:{kind:'cube'}}];
+ w.rooms[1].objects.push({blockId:'crate',x:0,y:1,z:0});
+ const m=await create(w),crate=()=>m.current.state.objects.find(o=>o.blockId==='crate');
+ await m.applyRoute(['right','right','right']);
+ assert.equal(crate().x,1);const entrance=m.source;
+ assert.throws(()=>m.resume('start:b.json'),/spiral/);
+ m.resume(entrance);assert.equal(crate().x,1);
+ await m.move('right');assert.equal(crate().x,2);
+ m.resume('start:b.json');assert.equal(crate().x,0);
+ await m.move('right');assert.equal(m.collectedGems.size,2);
+ const full=await compileFullSolution(m);
+ assert.equal(full.complete,true);
+ assert.deepEqual(full.commands,['right','right','right','right','room IxI','right']);
+ assert.deepEqual(m.export().currentPath,full.commands);
+});
+
+test('an unverified branch cannot activate its own portal or unlock it during failed compilation',async()=>{
+ const m=await create();
+ m.restoreSpot('start:b.json');await m.applyRoute(['left','right']);
+ assert.deepEqual(m.snapshot().unlockedRooms,['a.json']);
+ assert.equal((await compileFullSolution(m)).complete,false);
+ m.restoreSpot('start:a.json');await m.applyRoute(reachBPortal);
+ assert.equal(m.canResume('start:b.json'),true);
+ m.routes.at(-1).actions.push('up'); // the recorded endpoint will no longer match
+ const full=await compileFullSolution(m);
+ assert.equal(full.complete,false);assert.equal(full.blockedRuns.length,2);
+ assert.deepEqual(full.commands,[]);assert.deepEqual(full.unlockedRooms,['a.json']);
+});
+
+test('legacy visitation and fabricated proof fields cannot issue room commands on import or restore',async()=>{
+ const m=await create();await m.applyRoute(['right','right','right']);
+ const file=m.export();
+ file.unlockedRooms=['a.json','b.json'];
+ file.roomProofs['b.json']=['right','right','right','right'];
+ file.routes[0].portals=['b.json'];
+ file.routes.push({from:'start:b.json',start:{reset:true},actions:['right'],label:'Legacy jump'});
+ delete file.draft;
+ const strict=await create();
+ await assert.rejects(strict.restore(file),/locked portal/);
+ const imported=await create(),result=await imported.importJSON(JSON.stringify(file));
+ assert.match(result.warnings.examples.join(' '),/invalid saved spawn/);
+ assert.deepEqual(imported.position(imported.current.state),{x:1,y:1,z:0});
+ assert.equal(imported.collectedGems.size,1);
+ assert.deepEqual((await compileFullSolution(imported)).commands,Array(4).fill('right'));
+ const badDraft=m.save();badDraft.draft.from='start:b.json';
+ await assert.rejects((await create()).restore(badDraft),/locked portal/);
+ const badLedger=m.save();badLedger.routes[0].start={collected:['b.json:0']};
+ await assert.rejects((await create()).restore(badLedger),/has not been collected/);
+});
+
+test('a rechecked draft earns a portal only when an actual move reaches its spiral',async()=>{
+ const older=await create();await older.applyRoute(['right','right','right']);
+ const saved=older.save();
+ saved.fingerprint='legacy-world';
+ saved.draft.actions=['right','up'];
+ const current=await create();
+ const result=await current.importJSON(JSON.stringify(saved),()=>{},{allowWorldChange:true});
+ assert.equal(result.warnings.count,0);
+ assert(current.canResume('start:b.json'));
+ assert.deepEqual(current.pending,['up']);
+ const reloaded=await create();await reloaded.restore(current.save());
+ await reloaded.undo();assert(reloaded.canResume('start:b.json'));
+ await reloaded.undo();assert(!reloaded.canResume('start:b.json'));
+});
+
 test('visited progress includes gems and further rooms reached from an unlocked room start',async()=>{
  const w=world();w.rooms.push(room('c.json',['J','I'],2));w.columns.push('J');const m=await create(w);
- await m.applyRoute(['right','right','right']);m.resume('start:b.json');await m.applyRoute(['right','right','right']);
+ await m.applyRoute(reachBPortal);m.resume('start:b.json');await m.applyRoute(['right','right','right']);
  assert.deepEqual(m.snapshot().visitedRooms,['a.json','b.json','c.json']);
  assert.deepEqual(m.snapshot().roomProgress.map(p=>[p.total,p.collected,p.remaining]),[[1,1,0],[1,1,0],[0,0,0]]);
- assert.equal(m.collectedGems.size,2);assert.equal(m.snapshot().spots.find(s=>s.id==='start:c.json').accessible,true);
+ assert.equal(m.collectedGems.size,2);assert.equal(m.snapshot().spots.find(s=>s.id==='start:c.json').accessible,false);
+ assert.deepEqual(m.snapshot().unlockedRooms,['a.json','b.json']);
  const full=await compileFullSolution(m);assert.equal(full.complete,true);assert.equal(full.gems.length,2);assert.equal(full.rooms.length,3);
  const restored=await create(w);await restored.restore(m.save());assert.deepEqual(restored.snapshot(),m.snapshot());
 });
@@ -397,7 +520,7 @@ test('map gem progress distinguishes untouched, partially collected, completed a
  await m.applyRoute(['right','right']);assert.equal(m.snapshot().roomProgress[0].remaining,0);
  await m.undo();assert.equal(m.snapshot().roomProgress[0].collected,1);assert.equal(m.snapshot().roomProgress[0].remaining,1);
  m.clearRuns();assert.deepEqual(m.snapshot().visitedRooms,['a.json']);assert.equal(m.snapshot().roomProgress[0].collected,0);
- assert.throws(()=>m.resume('start:b.json'),/visited room/);
+ assert.throws(()=>m.resume('start:b.json'),/spiral/);
 });
 
 test('legacy collections keep their runs while hiding old checkpoints and keeping globally collected gems removed',async()=>{
@@ -410,7 +533,7 @@ test('legacy collections keep their runs while hiding old checkpoints and keepin
 });
 
 test('import restores an exported solution with resets and draft moves, ignoring exported progress claims',async()=>{
- const source=await create();await source.applyRoute(['right','right','right']);source.resume('start:b.json');await source.applyRoute(['right']);await source.move('up');
+ const source=await create();await source.applyRoute(reachBPortal);source.resume('start:b.json');await source.applyRoute(['right']);await source.move('up');
  const exported={...source.export(),fullSolution:await compileFullSolution(source),roomProofs:{fake:['up']},gemProofs:{fake:['right']}};
  const target=await create(),progress=[];const result=await target.importJSON(JSON.stringify(exported),(done,total)=>progress.push([done,total]));
  assert.equal(result.message,'Imported 2 runs.');assert.deepEqual(target.snapshot(),source.snapshot());assert.deepEqual(target.save(),source.save());
@@ -440,7 +563,7 @@ test('bad JSON, mismatched files and oversized runs never leave a partial import
 });
 
 test('world override replays untouched routes and rebuilds gem IDs after an unrelated room edit',async()=>{
- const source=await create();await source.applyRoute(['right','right','right']);source.resume('start:b.json');await source.applyRoute(['right']);
+ const source=await create();await source.applyRoute(reachBPortal);source.resume('start:b.json');await source.applyRoute(['right']);
  const json=JSON.stringify(source.export()),edited=world();edited.rooms[0].objects.unshift({blockId:'wall',x:0,y:0,z:1});
  const target=await create(edited),before=target.save();await assert.rejects(target.importJSON(json),{code:'WORLD_MISMATCH'});assert.deepEqual(target.save(),before);
  const result=await target.importJSON(json,()=>{},{allowWorldChange:true});assert.match(result.message,/edited world/);
@@ -463,7 +586,7 @@ test('world override removes blocked moves and continues later runs without bypa
 });
 
 test('older engine exports import by replay, save with current provenance, and survive reload and undo',async()=>{
- const source=await create();await source.applyRoute(['right','right','right']);source.resume('start:b.json');await source.applyRoute(['right']);await source.move('up');
+ const source=await create();await source.applyRoute(reachBPortal);source.resume('start:b.json');await source.applyRoute(['right']);await source.move('up');
  const original=source.export(),exported={...original,engine:'older-engine',fingerprint:'older-world-and-engine',roomProofs:{fake:[]},gemProofs:{fake:[]}};
  const target=await create(),before=target.save(),progress=[],json=JSON.stringify(exported);
  await assert.rejects(target.importJSON(json),{code:'ENGINE_MISMATCH'});assert.deepEqual(target.save(),before);
@@ -478,7 +601,7 @@ test('older engine exports import by replay, save with current provenance, and s
 });
 
 test('engine override also rebases gem IDs when rooms changed',async()=>{
- const source=await create();await source.applyRoute(['right','right','right']);source.resume('start:b.json');await source.applyRoute(['right']);
+ const source=await create();await source.applyRoute(reachBPortal);source.resume('start:b.json');await source.applyRoute(['right']);
  const edited=world();edited.rooms[0].objects.unshift({blockId:'wall',x:0,y:0,z:1});
  const target=await create(edited);
  await target.importJSON(JSON.stringify({...source.export(),engine:'older-engine'}),()=>{},{allowWorldChange:true,allowEngineChange:true});

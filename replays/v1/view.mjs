@@ -30,11 +30,15 @@ export class ReplayRenderer extends PlayWorldRenderer {
 }
 
 export class ReplayView {
-  constructor(canvas, world, movie) {
+  constructor(canvas, world, movie, { isolateRoom = false } = {}) {
     this.source = world;
     this.world = { ...world, rooms: world.rooms.map(room => ({ ...room })) };
     this.rooms = new Map(this.world.rooms.map(room => [room.fileName, room]));
-    this.context = createPlayWorldContext(this.world);
+    // Tall neighboring puzzles can obscure both boards in a small comparison
+    // view. Keep the global coordinates for crossing and lighting animations.
+    this.context = isolateRoom
+      ? room => ({ ...this.world, rooms: [room], contextRooms: [], contextActiveRoom: room })
+      : createPlayWorldContext(this.world);
     this.renderer = new ReplayRenderer(canvas, this.context(this.rooms.get(movie.startRoom)), { mode: "play" });
     this.renderer.gemMotionEnabled = true;
     this.renderer.onReplayCenter = () => this.center();

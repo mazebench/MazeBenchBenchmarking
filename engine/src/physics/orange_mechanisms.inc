@@ -1,13 +1,3 @@
-bool OrangeFixtureRidesWallSurface(
-    const Voxel& fixture,
-    const Voxel& wall,
-    int32_t wall_surface_z);
-
-bool OrangeFixtureTracksWall(
-    const Voxel& fixture,
-    const Voxel& wall,
-    int32_t wall_surface_z);
-
 bool OrangeButtonIsHidden(const Voxel& button) {
   return button.role == kOrangeButtonRole &&
       button.generic_id >= 0 && (button.generic_id & 1) != 0;
@@ -23,13 +13,7 @@ bool RefreshOrangeButtonVisibility(
     bool rides_wall = false;
     bool folded_into_support = false;
     for (int32_t wall_index = 0; wall_index < count; ++wall_index) {
-      if (!IsOrangeWallRole(voxels[wall_index].role)) continue;
-      const int32_t surface = OrangeWallSurfaceZForDepth(
-          voxels, count, wall_index, OrangeWallDepth(voxels[wall_index]));
-      if (!OrangeFixtureTracksWall(
-              button, voxels[wall_index], surface)) {
-        continue;
-      }
+      if (!OrangeFixtureTracksWall(button, voxels[wall_index])) continue;
       rides_wall = true;
       const int32_t support = OrangeWallSupportZ(voxels, count, wall_index);
       folded_into_support |= support != INT32_MIN && button.z <= support;
@@ -74,14 +58,10 @@ bool OrangeButtonShouldBePressed(
     // folded into terrain by the Orange Wall itself; that face is invisible,
     // and therefore contributes no pressure.
     for (int32_t index = 0; index < g_spatial_voxel_count; ++index) {
-      if (!IsOrangeWallRole(voxels[index].role)) continue;
-      const int32_t surface = OrangeWallSurfaceZForDepth(
-          voxels, g_spatial_voxel_count, index,
-          OrangeWallDepth(voxels[index]));
+      if (!OrangeFixtureTracksWall(button, voxels[index])) continue;
       const int32_t support = OrangeWallSupportZ(
           voxels, g_spatial_voxel_count, index);
-      if (OrangeFixtureTracksWall(button, voxels[index], surface) &&
-          support != INT32_MIN && button.z <= support) {
+      if (support != INT32_MIN && button.z <= support) {
         return false;
       }
     }
@@ -107,7 +87,16 @@ void CountPressedOrangeButtons(
     int32_t width,
     int32_t height,
     int32_t* pressed) {
-  for (int32_t scope = 0; scope < kOrangeScopeCount; ++scope) pressed[scope] = 0;
+  // Only scopes present on a button or wall can be read below. Small rooms
+  // usually use just scope zero, so avoid clearing 32 KiB per pressure check.
+  if (count < kOrangeScopeCount) {
+    pressed[0] = 0;
+    for (int32_t index = 0; index < count; ++index) {
+      if (HasOrangeScope(voxels[index])) pressed[OrangeScope(voxels[index])] = 0;
+    }
+  } else {
+    for (int32_t scope = 0; scope < kOrangeScopeCount; ++scope) pressed[scope] = 0;
+  }
   for (int32_t index = 0; index < count; ++index) {
     if (voxels[index].role == kOrangeButtonRole &&
         OrangeButtonShouldBePressed(
@@ -146,6 +135,7 @@ bool NormalizeInitialOrangeWallAnchors(
 }
 
 bool OrangeMechanismsNeedTick(
+    const MotionState* state,
     Voxel* voxels,
     int32_t count,
     int32_t width,
@@ -155,81 +145,12 @@ bool OrangeMechanismsNeedTick(
   CountPressedOrangeButtons(voxels, count, width, height, pressed_by_scope);
   for (int32_t index = 0; index < count; ++index) {
     if (IsOrangeWallRole(voxels[index].role) &&
-        g_blocked_orange_walls[index] == 0 &&
+        (state->gravity_armed[index] & kOrangeWallBlocked) == 0 &&
         OrangeWallDepth(voxels[index]) != pressed_by_scope[OrangeScope(voxels[index])]) {
       return true;
     }
   }
   return false;
-}
-
-bool OrangeFixtureRidesWallSurface(
-    const Voxel& fixture,
-    const Voxel& wall,
-    int32_t wall_surface_z) {
-  if ((fixture.role != kOrangeButtonRole &&
-       fixture.role != kPlayerLiftRole) ||
-      fixture.generic_id < 0) {
-    return false;
-  }
-  const int32_t orientation = OrangeLocalId(fixture) / 2;
-  if (orientation == 0) {
-    return fixture.x == wall.x && fixture.y == wall.y &&
-        fixture.z == wall_surface_z;
-  }
-  if (orientation == 1) {
-    return fixture.x == wall.x && fixture.y + 1 == wall.y &&
-        fixture.z + 1 == wall_surface_z;
-  }
-  if (orientation == 2) {
-    return fixture.x - 1 == wall.x && fixture.y == wall.y &&
-        fixture.z + 1 == wall_surface_z;
-  }
-  if (orientation == 3) {
-    return fixture.x == wall.x && fixture.y - 1 == wall.y &&
-        fixture.z + 1 == wall_surface_z;
-  }
-  if (orientation == 4) {
-    return fixture.x + 1 == wall.x && fixture.y == wall.y &&
-        fixture.z + 1 == wall_surface_z;
-  }
-  return fixture.role == kOrangeButtonRole && orientation == 5 &&
-      fixture.x == wall.x && fixture.y == wall.y &&
-      fixture.z + 2 == wall_surface_z;
-}
-
-// Once an Orange Wall is below its support plane it deliberately has no
-// physical surface. A mounted fixture nevertheless remains attached to the
-// same authored raised-anchor face and must continue travelling with it.
-// Reconstructing the fixture's raised coordinate from the wall depth preserves
-// that relationship without an attachment identifier or per-fixture hidden
-// block type. Rendering may occlude the unchanged fixture when it is buried.
-bool OrangeFixtureTracksWall(
-    const Voxel& fixture,
-    const Voxel& wall,
-    int32_t wall_surface_z) {
-  if (OrangeFixtureRidesWallSurface(fixture, wall, wall_surface_z)) return true;
-  if ((fixture.role != kOrangeButtonRole &&
-       fixture.role != kPlayerLiftRole) ||
-      !IsOrangeWallRole(wall.role) || fixture.generic_id < 0) {
-    return false;
-  }
-  const int32_t orientation = OrangeLocalId(fixture) / 2;
-  const int64_t raised_fixture_z = static_cast<int64_t>(fixture.z) +
-      OrangeWallDepth(wall);
-  if (orientation == 0) {
-    return fixture.x == wall.x && fixture.y == wall.y &&
-        raised_fixture_z == static_cast<int64_t>(wall.z) + 1;
-  }
-  const bool matching_side =
-      (orientation == 1 && fixture.x == wall.x && fixture.y + 1 == wall.y) ||
-      (orientation == 2 && fixture.x - 1 == wall.x && fixture.y == wall.y) ||
-      (orientation == 3 && fixture.x == wall.x && fixture.y - 1 == wall.y) ||
-      (orientation == 4 && fixture.x + 1 == wall.x && fixture.y == wall.y);
-  if (matching_side) return raised_fixture_z == wall.z;
-  return fixture.role == kOrangeButtonRole && orientation == 5 &&
-      fixture.x == wall.x && fixture.y == wall.y &&
-      raised_fixture_z == static_cast<int64_t>(wall.z) - 1;
 }
 
 bool OrangeWallsShareFace(const Voxel& left, const Voxel& right) {
@@ -249,6 +170,7 @@ bool OrangeWallsShareFace(const Voxel& left, const Voxel& right) {
 // destination must be present during collision checks: testing individual wall
 // records makes a wide rider collide with a neighboring wall's old top cell.
 bool AdvanceOrangeWallComponents(
+    MotionState* state,
     Voxel* voxels,
     int32_t count,
     int32_t player_index,
@@ -257,7 +179,6 @@ bool AdvanceOrangeWallComponents(
     const int32_t* target_depths) {
   for (int32_t index = 0; index < count; ++index) {
     g_orange_component_walls[index] = 0;
-    g_orange_component_shifts[index] = 0;
   }
   for (int32_t object = 0; object < g_object_count; ++object) {
     g_clone_command_processed[object] = 0;
@@ -293,7 +214,7 @@ bool AdvanceOrangeWallComponents(
       const Voxel& wall = voxels[index];
       const int32_t old_depth = OrangeWallDepth(wall);
       g_component_indegree[index] = old_depth;
-      blocked |= g_blocked_orange_walls[index] != 0;
+      blocked |= (state->gravity_armed[index] & kOrangeWallBlocked) != 0;
       if (old_depth == target_depth) continue;
       needs_transition = true;
       const int32_t new_depth = old_depth + (old_depth < target_depth ? 1 : -1);
@@ -318,18 +239,14 @@ bool AdvanceOrangeWallComponents(
         if (g_orange_component_walls[index] != 2) continue;
         const Voxel& wall = voxels[index];
         const int32_t old_depth = g_component_indegree[index];
-        if (old_depth == target_depth) {
-          if (target_depth != 0 || component_delta <= 0) continue;
-          // A just-joined raised voxel rides the rising polycube. Members
-          // normalized to a nonzero depth retain their authored anchors.
-          g_orange_component_shifts[index] = static_cast<int8_t>(component_delta);
-        }
-        const int32_t new_depth = old_depth == target_depth ? old_depth
-            : old_depth + (old_depth < target_depth ? 1 : -1);
+        // Initial pressure can normalize a lower row to a face while the
+        // upper row is already at its target. That row and its riders stay put.
+        if (old_depth == target_depth) continue;
+        const int32_t new_depth = old_depth + (old_depth < target_depth ? 1 : -1);
         const int32_t old_surface = OrangeWallSurfaceZForDepth(voxels, count, index, old_depth);
         const int32_t new_surface = OrangeWallSurfaceZForDepth(voxels, count, index, new_depth);
         const bool carries_body = old_surface != INT32_MIN && new_surface != INT32_MIN &&
-            (old_surface != new_surface || g_orange_component_shifts[index] != 0);
+            old_surface != new_surface;
         const Voxel& player = voxels[player_index];
         player_rides_wall |= carries_body && !player_moved && player.x == wall.x &&
             player.y == wall.y && player.z == old_surface;
@@ -337,7 +254,7 @@ bool AdvanceOrangeWallComponents(
           if (g_clone_command_processed[object] != 0) continue;
           const int32_t fixture = g_object_head[object];
           if (g_object_kind[object] == kMechanismObject) {
-            if (OrangeFixtureTracksWall(voxels[fixture], wall, old_surface)) {
+            if (OrangeFixtureTracksWall(voxels[fixture], wall)) {
               g_mandatory_objects[object] = 1;
               g_moving_objects[object] = 1;
             }
@@ -359,7 +276,6 @@ bool AdvanceOrangeWallComponents(
         const int32_t old_depth = g_component_indegree[index];
         SetOrangeWallDepth(&voxels[index], old_depth == target_depth ? old_depth
             : old_depth + (old_depth < target_depth ? 1 : -1));
-        voxels[index].z += g_orange_component_shifts[index];
       }
       BuildSpatialIndex(voxels, count, width, height);
 
@@ -420,7 +336,6 @@ bool AdvanceOrangeWallComponents(
         // unit, so blocked upper rows cannot leave lower rows retracted.
         for (int32_t index = 0; index < count; ++index) {
           if (g_orange_component_walls[index] != 2) continue;
-          voxels[index].z -= g_orange_component_shifts[index];
           SetOrangeWallDepth(&voxels[index], g_component_indegree[index]);
         }
       } else {
@@ -437,7 +352,7 @@ bool AdvanceOrangeWallComponents(
     }
     for (int32_t index = 0; index < count; ++index) {
       if (g_orange_component_walls[index] != 2) continue;
-      if (blocked) g_blocked_orange_walls[index] = 1;
+      if (blocked) state->gravity_armed[index] |= kOrangeWallBlocked;
       g_orange_component_walls[index] = 1;
     }
   }
@@ -454,7 +369,7 @@ bool AdvanceOrangeMechanismsOneTick(
   int32_t target_depths[kOrangeScopeCount];
   CountPressedOrangeButtons(voxels, count, width, height, target_depths);
   bool changed = AdvanceOrangeWallComponents(
-      voxels, count, player_index, width, height, target_depths);
+      state, voxels, count, player_index, width, height, target_depths);
 
   changed |= RefreshOrangeButtonVisibility(voxels, count);
   if (!changed) return false;

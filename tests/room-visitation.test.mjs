@@ -20,7 +20,7 @@ import {runRandomAgentV1} from '../world-solver/v1/random-agent.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const blocks = [
   {id:'floor', roleId:'floor', visual:{kind:'floor'}},
-  {id:'ice', roleId:'ice', visual:{kind:'floor'}},
+  {id:'ice-floor', roleId:'ice', visual:{kind:'floor'}},
   {id:'wall', roleId:'solid', visual:{kind:'cube'}},
   {id:'puncher', roleId:'puncher', visual:{kind:'puncher'}},
   {id:'player', roleId:'player', visual:{kind:'cube'}},
@@ -35,7 +35,7 @@ function corridor(kind='ice') {
     const objects = [{blockId:'player', x:1, y:1, z:0}];
     for (let y=0; y<3; y++) for (let x=0; x<4; x++) {
       const stop = (i===0 && x===1) || (i===3 && x===2);
-      objects.push({blockId:kind==='ice' && y===1 && !stop ? 'ice' : 'floor', x, y, z:0});
+      objects.push({blockId:kind==='ice' && y===1 && !stop ? 'ice-floor' : 'floor', x, y, z:0});
       if (y!==1 || (i===3 && x===3)) objects.push({blockId:'wall', x, y, z:0});
     }
     if (i===0 && kind==='punch') objects.push({blockId:'puncher', x:2, y:1, z:0, orientation:'right', stateId:0});
@@ -55,7 +55,7 @@ function onlyEndsVisited(m) {
   assert.deepEqual(m.snapshot().roomProgress.map(r=>r.visited), [true,false,false,true]);
   for (const file of ['b.json','c.json']) {
     assert.equal(m.snapshot().spots.find(s=>s.id===`start:${file}`).accessible, false);
-    assert.throws(()=>m.resume(`start:${file}`), /visited room/);
+    assert.throws(()=>m.resume(`start:${file}`), /spiral/);
     assert(!m.export().spawnSetups.some(s=>s.room===file));
   }
   assert.deepEqual(m.routes.flatMap(r=>r.crossings.map(c=>c.room)), ['d.json']);
@@ -84,8 +84,9 @@ for (const kind of ['ice','punch']) {
     assert.deepEqual(restored.save(), before);
     assert.deepEqual(restored.snapshot().visitedRooms, ['a.json']);
 
-    m.resume('start:d.json');
-    assert.deepEqual(m.position(m.current.state), {x:1,y:1,z:0});
+    // The command passed over the start in D and came to rest one tile away.
+    assert.deepEqual(m.snapshot().unlockedRooms, ['a.json']);
+    assert.throws(()=>m.resume('start:d.json'), /spiral/);
     m.resume(entrance);
     assert.deepEqual(m.position(m.current.state), {x:2,y:1,z:0});
   });
@@ -112,9 +113,9 @@ test('Solutions import rebuilds visitation instead of trusting legacy transit-ro
   onlyEndsVisited(repaired);
 });
 
-test('a previously visited intermediate room stays unlocked, while a never-settled one stays locked', async () => {
+test('a physical landing on one portal grants access even after leaving, while transit rooms stay locked', async () => {
   const world = corridor();
-  world.rooms[1].objects.find(o=>o.blockId==='ice' && o.x===2 && o.y===1).blockId = 'floor';
+  world.rooms[1].objects.find(o=>o.blockId==='ice-floor' && o.x===1 && o.y===1).blockId = 'floor';
   const m = await model(world);
   await m.move('right');
   assert.equal(m.current.room, 'b.json');
@@ -149,7 +150,7 @@ test('full solution cannot use an intermediate room start until a command actual
   assert.deepEqual(full.commands, ['right']);
   assert.deepEqual(full.rooms, ['a.json','d.json']);
   assert.equal(full.blockedRuns.length, 1);
-  assert.match(full.blockedRuns[0].reason, /Visit I×I/);
+  assert.match(full.blockedRuns[0].reason, /portal in I×I/);
 });
 
 async function runtime(t, Runtime, world, projectRoot = root) {
@@ -165,6 +166,10 @@ async function runtime(t, Runtime, world, projectRoot = root) {
   const state = r.assets.engine.createState(world.rooms[0]);
   Object.assign(r.internal,{roomFile:'a.json',state,roomEntryState:structuredClone(state),visitedRooms:['a.json'],
     roomEntryStates:{'a.json':structuredClone(state)},gemsCollected:[]});
+  if (r.internal.unlockedPortals) {
+    const {x,y,z} = state.objects.find(o => o.blockId === 'player');
+    r.internal.unlockedPortals = {'a.json': [x,y,z].join(',')};
+  }
   return r;
 }
 
@@ -231,6 +236,15 @@ test('Main World release keeps a fatal first arrival locked in ASCII and vision'
       await r.apply('up');
       const safe = await r.apply('right');
       assert.deepEqual(safe.observation.visited_rooms, ['HxI', 'IxI']);
+      assert.equal(safe.observation.portal_unlocked, false);
+      const count = r.internal.actionCount;
+      await assert.rejects(r.apply('room IxI'), /spiral/);
+      assert.equal(r.internal.actionCount, count);
+      await r.apply('right');
+      assert.equal((await r.apply('down')).observation.portal_unlocked, true);
+      assert.deepEqual(r.internal.unlockedPortals, {'a.json':'3,1,0', 'b.json':'1,1,0'});
+      await r.apply('undo');
+      assert.equal((await r.apply('reset')).observation.portal_unlocked, true);
       const entryState = structuredClone(r.internal.roomEntryStates['b.json']);
       await r.apply('room HxI');
       assert.equal((await r.apply('right')).action.died, true);

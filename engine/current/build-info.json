@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "sourceRepository": "https://github.com/mazebench/MazeBenchBenchmarking.git",
-  "sourceTree": "dc7c73dfdfc652dff423a2293a0359eb202862ae4428b7f3f02c6122afa80569",
+  "sourceTree": "b4788d0feb3a42f166b2c740aad42f7cee85accbe418bac1fbd518075de0da78",
   "sourceDirectory": "engine",
   "abiVersion": 4,
   "voxelStride": 5,
   "wasm": {
     "path": "apps/web/public/physics/voxel_physics.wasm",
-    "sha256": "b5f9c9e05739e45128fe161898fd304a62cbc4788c01f2b537bbdf5c2f413861",
-    "bytes": 562638
+    "sha256": "93e63b48356bb5dfb391f0f9e43ea1621fce49d29b2035a3393bea0118256b80",
+    "bytes": 579133
   },
   "files": [
     {
       "path": "engine/include/voxelbench/physics.hpp",
-      "sha256": "3bbfc20bce9daa6e4a70f26e5470349b17a0860ff4f72124c9f4e4a6234eed2a"
+      "sha256": "ccbbd98219b127e94b4312db80eb35b1785e3cd401265cdb91d182473603a2d4"
     },
     {
       "path": "engine/include/voxelbench/search.hpp",
@@ -29,35 +29,35 @@
     },
     {
       "path": "engine/src/physics/command_state.inc",
-      "sha256": "5f8b69bfb7449bbcf2a2d76d25310647d01b8c882a58c3b0be9daa1fe8e5be43"
+      "sha256": "39706cfe5822593fc9d937c7234797a587f49c1eb7d84473f6df5cb67ec3db63"
     },
     {
       "path": "engine/src/physics/cycle.inc",
-      "sha256": "f3221eb58411479fd1397f093afc98d2023b165be50abc9031532a7c8ab27cd0"
+      "sha256": "36984edf9b51baee96b65d91bff9af0787de2fa76e2801423871bcf6b0ad6b43"
     },
     {
       "path": "engine/src/physics/cycle_public.inc",
-      "sha256": "f6ef3598e1ea1324e923ad79a239ad51a0acd2c3a24d307ab0062f5f03a086e6"
+      "sha256": "6913a9fc62cbe813d90a91854cfe808da93a9d49bf5b849f0286700686388447"
     },
     {
       "path": "engine/src/physics/gates.inc",
-      "sha256": "9be14cc25d6a3286c64c566f7a3372be34752502e41124955e93e583f3ed7b5f"
+      "sha256": "ab8e05e614d7e31e67036b61008d5310f51a4dcc350c821e8383c34e10918b3d"
     },
     {
       "path": "engine/src/physics/gravity_motion.inc",
-      "sha256": "876e58b77b78b048fca6ade2a4a7754b9c6295f84c72112449cb29498e81617f"
+      "sha256": "9b72368ddbade41d08145661a86bff9b72182192bf53088afa68d8737ed66dd1"
     },
     {
       "path": "engine/src/physics/gravity_queries.inc",
-      "sha256": "09b314545f88fd375b8116efa8ba18e3597d4e0c1a9f6e25e5db21741a5e23cb"
+      "sha256": "7a5dd8a9ed71f67e1d9d4bcec958c4a983f80aede318522c43a9dea53952e580"
     },
     {
       "path": "engine/src/physics/lifts.inc",
-      "sha256": "8b2573102057655ad1f08394a2fbf337e20f0ca7de0a226ef2f7931f3417545c"
+      "sha256": "fda8d8895cf05c376cbc90a9afffb9b52686f6e087974a3f6bd2489eb87f008a"
     },
     {
       "path": "engine/src/physics/motion_support.inc",
-      "sha256": "b39ce698377cb065621c75bf3aec8ed618e82aca30b50ae6bb4ec65edcfe84fc"
+      "sha256": "47ee902afc6a0ee205da08dd3b8a5450719daa9ca3d34b5c7277e609caf69d5f"
     },
     {
       "path": "engine/src/physics/movement.inc",
@@ -65,11 +65,11 @@
     },
     {
       "path": "engine/src/physics/objects.inc",
-      "sha256": "f663aebd238e1111007aa4ebf33e28d6e5fc6388bc124108c6fab27979e48ec2"
+      "sha256": "8fe6bc454ad0c122a12d554af7874eabb3d111e4bb81a0563fc48b6c81fcebbd"
     },
     {
       "path": "engine/src/physics/orange_mechanisms.inc",
-      "sha256": "af7aab0d50a6028744c3f3c55657cd4e139cd25f65aedc1f26e73feabd970be4"
+      "sha256": "4a27237290f5e3b4f429e1c5eb5db9ef8e7c293569a2f6d9126bcdd6218d1952"
     },
     {
       "path": "engine/src/physics/passive_commands.inc",
@@ -93,27 +93,27 @@
     },
     {
       "path": "engine/src/physics/slope_motion.inc",
-      "sha256": "db3ec1796c7124b7a1145a430a72ab63b0c17036dfb0498c2dab2e7be1477499"
+      "sha256": "1d27a194eaa27be7c6aaf06b3a33c006bb16169a1af9d8d4022d3bb7aa59e182"
     },
     {
       "path": "engine/src/physics/slope_proposals.inc",
-      "sha256": "b3082e8397eb83bac43fbd30ca3da6a548d8aabc775b0da6c5fb398f846e49c9"
+      "sha256": "aefcda1494d34626350226b1b7dec4dac9ec3f47ec943a42481a23d71c377322"
     },
     {
       "path": "engine/src/physics/tick.inc",
-      "sha256": "70e480286acaa07d92ce7890688b18de97fdcb081422af3d88a9df790892f6ae"
+      "sha256": "cc80da9b01be1b64880b86ccc5b739d8c836cb304be973db2e431040b1d3b430"
     },
     {
       "path": "engine/src/physics/translations.inc",
-      "sha256": "6153b20d718074dbd6ca466e7e06a78e997ab30be71cb44ad862f1e4e2d2be65"
+      "sha256": "0ee1ebf10c9cfe07276320a7a754c934fa5d00971b471dfba4176e246b188f84"
     },
     {
       "path": "engine/src/physics/workspace.inc",
-      "sha256": "9e172446390eb681210a070630fe0ba15add8064c23d693c7430011549adb15b"
+      "sha256": "3a4df5757bc489dbecb37f5bc8f01843aee48c1a6976aa7a19c368156a3f102a"
     },
     {
       "path": "engine/src/search.cpp",
-      "sha256": "933959f56158cd553e4b971939f46412cce2eabe4162797cc56de229b76f96b9"
+      "sha256": "b3989d251d8d73d3d259172d0e070daa5bd767b871e91b58c53db7bf7621e003"
     },
     {
       "path": "engine/src/wasm_api.cpp",

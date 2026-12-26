@@ -31,6 +31,20 @@ test('journal reloads every move and preserves gameplay, undo, resets and summar
   }
 });
 
+test('a replacement command array with an unchanged tail survives resume', async () => {
+  for (const Runtime of [IceBenchmarkRuntime, SlotskiBenchmarkRuntime]) {
+    const { directory, runtime } = await fixture(Runtime);
+    try {
+      for (const actions of [['reset', 'reset'], ['undo', 'reset']]) {
+        runtime.internal.submissionStart = runtime.internal.actionCount;
+        runtime.internal.submittedCommands = actions;
+        await runtime.applySequence(actions);
+        assert.deepEqual((await Runtime.open(root, directory)).internal.submittedCommands, actions);
+      }
+    } finally { await rm(directory, {recursive:true, force:true}); }
+  }
+});
+
 test('save failures poison memory while reopening returns only the committed move',async()=>{
   const{directory,runtime}=await fixture();try{
     await runtime.apply('up');const before=await readFile(path.join(directory,'checkpoint.json'));const original=runtime.summary.bind(runtime);

@@ -1,4 +1,6 @@
 import { mountEditorCameraPad } from "../../ui/editor-camera-pad.mjs";
+import { mountPortalReview } from "./portal-review.mjs";
+import { portalForRoom, portalPlacementError, playerOnPortal } from "../../play/current/room-portals.mjs";
 import { WorldContextRenderer } from "../../ui/world-context-renderer.mjs";
 import { bindCameraHold } from "../../render/v1/camera-controls.mjs";
 import { installTruncateControls } from "../../ui/truncate-controls.mjs";
@@ -86,6 +88,9 @@ let renderer;
 let roomWorld;
 let currentRoom;
 let currentTool = ".";
+let previousTool = ".";
+let refreshReview;
+let saving = false;
 let selectedCell = null;
 let undoStack = [];
 let savedObjects = null;
@@ -105,8 +110,18 @@ const cloneObjects = (objects) => objects.map((object) => ({ ...object }));
 const countBlock = (objects, blockId) => objects.filter((object) => object.blockId === blockId).length;
 const coordinateLabel = ({ x, y, z }) => `${x}, ${y}, ${z}`;
 
+function editorScene(renderedRoom = currentRoom) {
+  currentRoom.portal = portalForRoom(currentRoom);
+  // In review mode expose the surface under the authored player. Leave
+  // the actual object in the level and keep solver playback visible.
+  const objects = currentTool === "p" && renderedRoom === currentRoom
+    ? currentRoom.objects.filter(object => object.blockId !== "player")
+    : renderedRoom.objects;
+  return roomWorld(currentRoom, { ...renderedRoom, portal: currentRoom.portal, objects });
+}
+
 function renderEditorRoom(renderedRoom = currentRoom, options = {}) {
-  renderer.setWorld(roomWorld(currentRoom, renderedRoom), options);
+  renderer.setWorld(editorScene(renderedRoom), options);
 }
 
 function setStatus(message, error = false) {
@@ -152,18 +167,22 @@ function markDirty(message = "Unsaved changes.") {
   invalidateSolution();
   dirty = true;
   elements.save.textContent = "Save";
-  elements.save.disabled = false;
+  elements.save.disabled = saving || !currentRoom.portal;
   elements.save.classList.add("primary");
   elements.gemCount.textContent = String(countBlock(currentRoom.objects, "gem"));
-  setStatus(message);
+  refreshReview(currentTool === "p", dirty);
+  if (!currentRoom.portal) setStatus("Place a single portal start on a clear floor or fixed block to save.", true);
+  else setStatus(message);
 }
 
 function markSaved() {
   dirty = false;
   savedObjects = cloneObjects(currentRoom.objects);
+  elements.gemCount.textContent = String(countBlock(currentRoom.objects, "gem"));
   elements.save.textContent = "Saved";
   elements.save.disabled = true;
   elements.save.classList.remove("primary");
+  refreshReview(currentTool === "p", dirty);
   setStatus(`Saved ${currentRoom.fileName}.`);
 }
 
@@ -232,15 +251,18 @@ function updatePlacementPreview(hit = hoverHit) {
     return;
   }
   renderer.selectCell(null);
-  renderer.setPlacementPreview(placementFromHit(hit));
+  const placement = placementFromHit(hit);
+  renderer.setPlacementPreview(placement?.blockId === "player" && portalPlacementError(currentRoom, placement)
+    ? null : placement);
 }
 
 function paint(hit, gesture) {
   const erase = currentTool === "__erase_top__";
+  if (currentTool === "p" && !gesture.start) return;
   if (gesture.start) {
     paintStrokeLayer = null;
     eraseStrokeRow = null;
-    pushUndo();
+    if (currentTool !== "p") pushUndo();
   }
 
   if (erase) {
@@ -262,10 +284,15 @@ function paint(hit, gesture) {
     return;
   }
   if (paintStrokeLayer === null) paintStrokeLayer = placement.z;
+  let objects = currentRoom.objects;
   if (placement.blockId === "player") {
-    currentRoom.objects = currentRoom.objects.filter((object) => object.blockId !== "player");
+    const error = portalPlacementError(currentRoom, placement);
+    if (error) return setStatus(error, true);
+    if (playerOnPortal(currentRoom, placement)) return;
+    pushUndo();
+    objects = objects.filter((object) => object.blockId !== "player");
   }
-  const result = placeObjectInCell(currentRoom.objects, placement, world.blockDefinitions);
+  const result = placeObjectInCell(objects, placement, world.blockDefinitions);
   if (!result.changed) return;
   currentRoom.objects = result.objects;
   renderEditorRoom(currentRoom, { preserveCamera: true });
@@ -299,6 +326,8 @@ function toolDescription(token) {
 }
 
 function setTool(token) {
+  const toggleReview = (currentTool === "p") !== (token === "p");
+  if (token === "p" && toggleReview) previousTool = currentTool;
   currentTool = token;
   elements.toolName.textContent = toolName(token);
   elements.toolDescription.textContent = toolDescription(token);
@@ -308,6 +337,10 @@ function setTool(token) {
   const erasing = token === "__erase_top__";
   elements.eraser.classList.toggle("is-current", erasing);
   elements.eraser.setAttribute("aria-pressed", String(erasing));
+  if (toggleReview && renderer) {
+    renderEditorRoom(currentRoom, { preserveCamera: true });
+    updateRoomChrome();
+  }
   updatePlacementPreview();
 }
 
@@ -438,24 +471,31 @@ function updateRoomChrome() {
   elements.fileName.textContent = currentRoom.fileName;
   elements.fileName.title = currentRoom.fileName;
   elements.gemCount.textContent = String(countBlock(currentRoom.objects, "gem"));
-  elements.playLink.href = `../../play/v1/?room=${routeRoom}`;
-  elements.playLink.setAttribute("aria-label", `Play room ${label}`);
-  elements.playLink.title = `Play room ${label}`;
+  elements.playLink.href = `../../play/v1/?preview=1&room=${routeRoom}`;
+  elements.playLink.setAttribute("aria-label", `Preview room ${label}`);
+  elements.playLink.title = `Preview saved room ${label}`;
   elements.roomGrid.querySelectorAll("button").forEach((button) => {
     button.classList.toggle("is-current", button.dataset.file === currentRoom.fileName);
     button.setAttribute("aria-pressed", String(button.dataset.file === currentRoom.fileName));
   });
   const url = new URL(location.href);
   url.searchParams.set("room", currentRoom.position.join("x"));
+  if (currentTool === "p") url.searchParams.set("portals", "1");
+  else url.searchParams.delete("portals");
   history.replaceState(null, "", url);
+  refreshReview(currentTool === "p", dirty);
 }
 
 function switchRoom(room) {
   if (room === currentRoom) return;
+  if (saving) return setStatus("Finish saving before switching rooms.");
   if (dirty && !confirm(`Discard unsaved changes to room ${currentRoom.position.join("×")}?`)) {
     return;
   }
-  if (dirty) currentRoom.objects = cloneObjects(savedObjects);
+  if (dirty) {
+    currentRoom.objects = cloneObjects(savedObjects);
+    currentRoom.portal = portalForRoom(currentRoom);
+  }
   currentRoom = room;
   invalidateSolution();
   savedObjects = cloneObjects(room.objects);
@@ -488,7 +528,9 @@ function transformRoom(transform) {
 }
 
 async function saveRoom() {
-  if (!dirty || elements.save.disabled) return;
+  if (!dirty || saving || elements.save.disabled || !portalForRoom(currentRoom)) return;
+  const submitted = currentRoom.objects;
+  saving = true;
   elements.save.disabled = true;
   setStatus(`Saving ${currentRoom.fileName}…`);
   try {
@@ -499,13 +541,18 @@ async function saveRoom() {
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || "Save failed.");
+    if (submitted !== currentRoom.objects && JSON.stringify(submitted) !== JSON.stringify(currentRoom.objects)) {
+      savedObjects = cloneObjects(submitted);
+      return markDirty("Saved the previous edit. Newer changes are still unsaved.");
+    }
     markSaved();
     const updatedRuns = payload.run_updates?.filter(update => update.changed).length || 0;
     if (updatedRuns) setStatus(`Saved. ${updatedRuns} run${updatedRuns === 1 ? "" : "s"} will use this edit on fresh entry.`);
   } catch (error) {
     setStatus(error.message || "Save failed.", true);
   } finally {
-    elements.save.disabled = !dirty;
+    saving = false;
+    elements.save.disabled = !dirty || !currentRoom.portal;
   }
 }
 
@@ -657,6 +704,11 @@ elements.undo.addEventListener("click", () => {
   currentRoom.objects = previous;
   renderEditorRoom(currentRoom, { preserveCamera: true });
   elements.undo.disabled = undoStack.length === 0;
+  if (!saving && JSON.stringify(previous) === JSON.stringify(savedObjects)) {
+    invalidateSolution();
+    markSaved();
+    return setStatus("Undid the last edit. Back to the saved room.");
+  }
   markDirty("Undid the last edit.");
 });
 elements.applyCell.addEventListener("click", () => {
@@ -735,6 +787,7 @@ try {
     fetch("./level_parsing.json").then((response) => response.json()),
     fetch("./toolbox.json").then((response) => response.json())
   ]);
+  if (new URL(location.href).searchParams.get("portals") === "1") currentTool = "p";
   buildToolbox();
   buildRoomControls();
   const requested = new URL(location.href).searchParams.get("room")?.toUpperCase();
@@ -743,7 +796,7 @@ try {
   roomWorld = createWorldContext(world);
   updateLoadProgress(elements.loadProgress, 85, 100, "Drawing room");
   await paintLoadProgress();
-  renderer = new WorldContextRenderer(elements.canvas, roomWorld(currentRoom), {
+  renderer = new WorldContextRenderer(elements.canvas, editorScene(), {
     mode: "editor",
     onInspect: inspect,
     onSelect: inspect,
@@ -753,6 +806,10 @@ try {
     onChange: () => { hoverHit = null; updatePlacementPreview(); }
   });
   new ResizeObserver(() => renderer.resize()).observe(elements.stage);
+  refreshReview = mountPortalReview({
+    rooms: world.rooms, grid: elements.roomGrid, getRoom: () => currentRoom, switchRoom,
+    setActive: active => setTool(active ? "p" : previousTool)
+  });
   updateRoomChrome();
   await paintLoadProgress();
   elements.loadProgress.value = elements.loadProgress.max;

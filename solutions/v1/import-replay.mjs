@@ -36,6 +36,8 @@ export async function replaySolutionImport(model, saved, progress, {directions, 
       spot = segment.start?.reset ? matchingSpawn(expected) : null;
     }
     if (!spot || !available.has(spot.id)) return null;
+    if (spot.kind === 'start' && !model.canResume(spot.id) &&
+        (spot.id !== model.source || segment.start?.reset)) return null;
     if (segment.start?.reset && !['start', 'entrance'].includes(spot.kind)) return null;
     return spot;
   };
@@ -69,6 +71,9 @@ export async function replaySolutionImport(model, saved, progress, {directions, 
         idsReliable = false; continue;
       }
       model.current = step; model.pending.push(direction); model.pendingSteps.push(step);
+      // A draft from before portals existed may already contain the walk to
+      // a spiral. Save that proof at the same point as a manual move.
+      if (draft && step.portal && !model.unlockedRooms.has(step.room)) model.commit('Portal unlocked');
       retainedMoves.set(i + 1, model.pending.length);
     }
     if (draft) return;
@@ -77,7 +82,9 @@ export async function replaySolutionImport(model, saved, progress, {directions, 
     // from the current board when a deleted action makes a source ambiguous.
     if (typeof segment.to === 'string' && !segment.to.startsWith('start:')) aliases.set(segment.to, model.source);
     if (route) {
-      for (const crossing of route.crossings) available.add(`start:${crossing.room}`);
+      // Rebuild permissions from the replayed, settled moves. Older exports
+      // granted an authored start for any entrance, including secret walkways.
+      for (const room of route.portals) available.add(`start:${room}`);
       for (const gem of route.gems) collected.add(gem);
       for (const spawn of route.spawns) {available.add(spawn.id);indexSpot(model.spots.get(spawn.id));}
       const byMove = new Map(route.spawns.map(spawn => [spawn.move, spawn.id]));

@@ -26,7 +26,7 @@ function textCommands(text, output) {
         const room = roomName(tokens[++i]);
         if (!room) throw new Error(`Missing room after “room” on line ${lineIndex + 1}.`);
         output.commands.push({ type: "room", room });
-      } else if (DIRECTIONS[token]) output.commands.push({ type: "move", direction: DIRECTIONS[token] });
+      } else if (Object.hasOwn(DIRECTIONS, token)) output.commands.push({ type: "move", direction: DIRECTIONS[token] });
       else if (/^[udlr]+$/i.test(token)) {
         if (output.commands.length + token.length > MAX_COMMANDS) throw new Error("This replay exceeds 250,000 commands. Import a shorter sequence.");
         for (const letter of token) output.commands.push({ type: "move", direction: DIRECTIONS[letter] });

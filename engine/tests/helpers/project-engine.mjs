@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { cellObjectSemanticKey, createCellObjectMultisetDiffer } from "../../../apps/web/app/cellObjects.mjs";
 
-import {
-  cropVoxelsToWorld,
-  rotateVoxelsClockwise,
-  rotateWorldClockwise,
-} from "../../../apps/web/app/worldBounds.mjs";
+import { cropVoxelsToWorld } from "../../../apps/web/app/worldBounds.mjs";
 import {
   buttonIsHiddenMechanismId,
   buttonMechanismId,
@@ -15,7 +12,6 @@ import {
   puncherMechanismId,
 } from "../../../apps/web/app/visualVariants.mjs";
 import {
-  normalizeOrangeWallFrame,
   orangeWallDepthFromMechanismValue,
   orangeWallEngineAnchorZ,
   orangeWallFrameFromEngine,
@@ -100,7 +96,42 @@ function voxelMechanismId(voxel) {
     : -1;
 }
 
-function simulateFrames(voxels, direction, world) {
+function readEngineFrame(voxels, buffer, stride) {
+  return orangeWallFrameFromEngine({
+    voxels: voxels.map((voxel, index) => {
+      const mechanismId = buffer[index * stride + 4];
+      const visualKind = blocksById.get(voxel.blockId)?.visual?.kind;
+      return {
+        ...voxel,
+        ...(visualKind === "button"
+          ? {
+              blockId: buttonIsHiddenMechanismId(mechanismId)
+                ? buttonBlockIds.hidden ?? voxel.blockId
+                : buttonBlockIds.visible ?? voxel.blockId,
+            }
+          : visualKind === "floating-floor" && mechanismId === 1
+            ? { blockId: floorBlockId ?? voxel.blockId }
+          : {}),
+        x: buffer[index * stride],
+        y: buffer[index * stride + 1],
+        z: buffer[index * stride + 2],
+        ...(visualKind === "button"
+          ? { stateId: 0 }
+          : blocksById.get(voxel.blockId)?.roleId === "orange-wall"
+            ? { mechanismDepth: orangeWallDepthFromMechanismValue(mechanismId) }
+            : {}),
+        ...(genericBlocks.has(voxel.blockId)
+          ? { genericId: visualKind === "puncher"
+            ? Number(puncherIsSprungMechanismId(mechanismId))
+            : mechanismId }
+          : {}),
+        ...(visualKind === "lift" ? { groupId: mechanismId } : {}),
+      };
+    }),
+  }, blocksById).voxels;
+}
+
+function writeEngineFrame(voxels) {
   assert.equal(engine.physics_abi_version(), 4);
   const stride = engine.voxel_stride();
   assert.equal(stride, 5);
@@ -121,37 +152,11 @@ function simulateFrames(voxels, direction, world) {
       voxelMechanismId(voxel),
     ], index * stride);
   });
-  const readFrame = () => orangeWallFrameFromEngine({
-    voxels: voxels.map((voxel, index) => {
-      const mechanismId = buffer[index * stride + 4];
-      const visualKind = blocksById.get(voxel.blockId)?.visual?.kind;
-      return ({
-      ...voxel,
-      ...(visualKind === "button"
-        ? {
-            blockId: buttonIsHiddenMechanismId(mechanismId)
-              ? buttonBlockIds.hidden ?? voxel.blockId
-              : buttonBlockIds.visible ?? voxel.blockId,
-          }
-        : visualKind === "floating-floor" && mechanismId === 1
-          ? { blockId: floorBlockId ?? voxel.blockId }
-        : {}),
-      x: buffer[index * stride],
-      y: buffer[index * stride + 1],
-      z: buffer[index * stride + 2],
-      ...(visualKind === "button"
-        ? { stateId: 0 }
-        : blocksById.get(voxel.blockId)?.roleId === "orange-wall"
-          ? { mechanismDepth: orangeWallDepthFromMechanismValue(mechanismId) }
-          : {}),
-      ...(genericBlocks.has(voxel.blockId)
-        ? { genericId: visualKind === "puncher"
-          ? Number(puncherIsSprungMechanismId(mechanismId))
-          : mechanismId }
-        : {}),
-      });
-    }),
-  }, blocksById).voxels;
+  return () => readEngineFrame(voxels, buffer, stride);
+}
+
+function simulateFrames(voxels, direction, world) {
+  const readFrame = writeEngineFrame(voxels);
   const frames = [];
   const sameCoordinates = (left, right) => left.length === right.length &&
     left.every((voxel, index) => voxel.x === right[index].x &&
@@ -188,67 +193,21 @@ function simulateFrames(voxels, direction, world) {
 }
 
 function simulateFinal(voxels, direction, world) {
-  const stride = engine.voxel_stride();
-  const buffer = new Int32Array(
-    engine.memory.buffer,
-    engine.voxel_buffer(),
-    voxels.length * stride,
-  );
-  voxels.forEach((voxel, index) => {
-    buffer.set([
-      voxel.x,
-      voxel.y,
-      blocksById.get(voxel.blockId)?.roleId === "orange-wall"
-        ? orangeWallEngineAnchorZ(voxel, blocksById)
-        : voxel.z,
-      voxelRole(voxel),
-      voxelMechanismId(voxel),
-    ], index * stride);
-  });
+  const readFrame = writeEngineFrame(voxels);
   assert.equal(
     engine.simulate_turn(voxels.length, world.width, world.height, direction),
     0,
   );
-  return orangeWallFrameFromEngine({
-    voxels: voxels.map((voxel, index) => {
-      const mechanismId = buffer[index * stride + 4];
-      const visualKind = blocksById.get(voxel.blockId)?.visual?.kind;
-      return ({
-      ...voxel,
-      ...(visualKind === "button"
-        ? {
-            blockId: buttonIsHiddenMechanismId(mechanismId)
-              ? buttonBlockIds.hidden ?? voxel.blockId
-              : buttonBlockIds.visible ?? voxel.blockId,
-          }
-        : visualKind === "floating-floor" && mechanismId === 1
-          ? { blockId: floorBlockId ?? voxel.blockId }
-        : {}),
-      x: buffer[index * stride],
-      y: buffer[index * stride + 1],
-      z: buffer[index * stride + 2],
-      ...(visualKind === "button"
-        ? { stateId: 0 }
-        : blocksById.get(voxel.blockId)?.roleId === "orange-wall"
-          ? { mechanismDepth: orangeWallDepthFromMechanismValue(mechanismId) }
-          : {}),
-      ...(genericBlocks.has(voxel.blockId)
-        ? { genericId: visualKind === "puncher"
-          ? Number(puncherIsSprungMechanismId(mechanismId))
-          : mechanismId }
-        : {}),
-      });
-    }),
-  }, blocksById).voxels;
+  return readFrame();
 }
 
-function identity(voxel) {
-  return `${voxel.x},${voxel.y},${voxel.z}:${voxel.blockId}:${voxel.genericId ?? -1}:${voxel.stateId ?? 0}:${voxel.mechanismDepth ?? -1}:${voxel.orientation ?? "none"}`;
-}
+// Use the same count-aware comparison as the visual test lab. An ordinary
+// map of occupants loses multiplicity when two identical records overlap.
+const compareVoxels = createCellObjectMultisetDiffer();
 
 function summarize(voxels) {
   if (voxels.length === 0) return "none";
-  const shown = voxels.slice(0, 8).map(identity).join("; ");
+  const shown = voxels.slice(0, 8).map(cellObjectSemanticKey).join("; ");
   return voxels.length > 8 ? `${shown}; +${voxels.length - 8} more` : shown;
 }
 
@@ -259,12 +218,7 @@ function frameDifference(expected, actual, world) {
   const visibleActual = orangeWallVisualFrame({
     voxels: cropVoxelsToWorld(actual, world),
   }, blocksById).voxels;
-  const expectedMap = new Map(visibleExpected.map((voxel) => [identity(voxel), voxel]));
-  const actualMap = new Map(visibleActual.map((voxel) => [identity(voxel), voxel]));
-  return {
-    missing: [...expectedMap].filter(([key]) => !actualMap.has(key)).map(([, voxel]) => voxel),
-    unexpected: [...actualMap].filter(([key]) => !expectedMap.has(key)).map(([, voxel]) => voxel),
-  };
+  return compareVoxels(visibleExpected, visibleActual);
 }
 
 

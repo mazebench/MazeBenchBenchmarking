@@ -17,7 +17,7 @@ test("import preserves exact world coordinates, counts, model identity and sourc
   assert.equal(metadata.source.url, "http://localhost:3000/agent/runs/old-run");
   assert.equal(comparisonCondition(metadata), "Tools: read-only");
   assert.equal(metadata.tools_enabled, undefined);
-  assert.equal(displayModelName(metadata.model), "Haiku 4.5");
+  assert.equal(displayModelName(metadata.model), "claude-haiku-4-5-20251001");
 });
 
 test("import rejects incompatible coordinates and inconsistent totals instead of silently losing visits", () => {

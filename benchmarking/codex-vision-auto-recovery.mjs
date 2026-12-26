@@ -11,7 +11,7 @@ const active = run => ['queued', 'running', 'continuing'].includes(run.status);
 const identity = run => Object.fromEntries(['id', 'provider', 'observation_mode', 'model', 'effort', 'tools_enabled', 'codex_thread_id', 'effective_prompt_sha256'].map(key => [key, run[key]]));
 const codexPolicy = {
   name: 'blocked-codex-resource-probe-v1', eligible, identity, retryable: resourceProbeFailure,
-  waitingReason: 'Rolling back an unfinished resource-discovery call; valid moves are preserved.',
+  waitingReason: 'Checking a blocked resource request before resuming from the last verified move.',
   limitReason: 'Repeated blocked calls without enough progress. Resume manually to try again.',
   hourlyLimit: 20,
 };

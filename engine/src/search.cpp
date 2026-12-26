@@ -76,15 +76,19 @@ constexpr int32_t kLocalStateCapacity = kSearchVoxelCapacity;
 constexpr int32_t kLocalHashCapacity = kLocalStateCapacity * 2;
 constexpr int32_t kLocalHashMask = kLocalHashCapacity - 1;
 
+// The coordinate arena stores triples of 16-bit words. Each wall depth needs
+// at most one word even when every voxel is a separate wall.
+constexpr int32_t kSearchStateRows =
+    kSearchDynamicEntityCapacity + (kSearchVoxelCapacity + 2) / 3;
+
 struct SearchNode {
   int16_t (*coordinates)[3];
   uint64_t collected_goals;
   uint64_t lift_states;
   uint32_t parent;
   uint16_t cost;
-  // Occupies the two bytes that were padding in the original 40-byte node;
-  // orange mechanics must not make every non-orange search node less cacheable.
-  uint16_t orange_depth;
+  // Up to 16 one-button wall depths fit here without enlarging a node.
+  uint16_t orange_word;
   int16_t approach_coordinates[3];
   uint8_t direction;
   // Uses the existing padding byte; settled gates are derived from positions.
@@ -108,7 +112,7 @@ struct SearchData {
   uint32_t hash_stamps[kHashCapacity];
   uint32_t hash_generation;
   Voxel scene[kSearchVoxelCapacity];
-  int16_t candidate[kSearchDynamicEntityCapacity][3];
+  int16_t candidate[kSearchStateRows][3];
   int32_t base_offsets[kSearchVoxelCapacity][3];
   int16_t voxel_entities[kSearchVoxelCapacity];
   int32_t entity_anchors[kSearchDynamicEntityCapacity];
@@ -117,6 +121,10 @@ struct SearchData {
   int32_t count;
   int32_t dynamic_voxel_count;
   int32_t entity_count;
+  int32_t state_rows;  // Entity translations followed by packed wall depths.
+  int32_t wall_bits;
+  int32_t wall_count;
+  int32_t wall_indices[kSearchVoxelCapacity];
   int32_t player_index;
   int32_t player_entity;
   int32_t goal_indices[kSearchGoalCapacity];
@@ -124,7 +132,7 @@ struct SearchData {
   int32_t goal_count;
   uint64_t candidate_collected_goals;
   uint64_t candidate_lift_states;
-  uint16_t candidate_orange_depth;
+  uint16_t candidate_orange_word;
   bool candidate_authored_gates;
   int32_t gate_count;
   int32_t gate_indices[kSearchVoxelCapacity];
@@ -201,14 +209,14 @@ bool SearchGateShouldBeRaised(const SearchData* data, int32_t gate_index) {
     return voxel.x >= 0 && voxel.x < data->search_width &&
         voxel.y >= 0 && voxel.y < data->search_height && voxel.z != INT32_MIN;
   };
-  bool same_level_block = false;
+  // Mirror PlayerGateShouldBeRaised for every blocking body, including riders.
   for (int32_t index = 0; index < data->dynamic_voxel_count; ++index) {
     const Voxel& candidate = data->scene[index];
     if (!active(candidate) || (candidate.role != kPushableRole &&
-        candidate.role != kFloatingFloorRole &&
-        !IsWeightlessObjectRole(candidate.role))) continue;
-    same_level_block |= candidate.x == gate.x && candidate.y == gate.y &&
-        candidate.z == gate.z;
+        candidate.role != kFloatingFloorRole && candidate.role != kPlayerRole &&
+        !IsCloneObjectRole(candidate.role) && !IsWeightlessObjectRole(candidate.role))) continue;
+    if (candidate.x == gate.x && candidate.y == gate.y &&
+        candidate.z == gate.z) return false;
   }
   for (int32_t index = 0; index < data->dynamic_voxel_count; ++index) {
     const Voxel& actor = data->scene[index];
@@ -219,9 +227,7 @@ bool SearchGateShouldBeRaised(const SearchData* data, int32_t gate_index) {
     const int64_t distance = (delta_x < 0 ? -delta_x : delta_x) +
         (delta_y < 0 ? -delta_y : delta_y);
     const int64_t height = static_cast<int64_t>(actor.z) - gate.z;
-    if (distance <= 1 && height >= 0 && height <= 1 &&
-        !(distance == 0 && height == 0) &&
-        (height != 0 || !same_level_block)) return true;
+    if (distance <= 1 && height >= 0 && height <= 1) return true;
   }
   return false;
 }
@@ -250,14 +256,14 @@ int32_t DecodeCoordinate(int16_t value) {
 }
 
 uint64_t HashState(
-    const int16_t coordinates[kSearchDynamicEntityCapacity][3],
-    int32_t entity_count,
+    const int16_t coordinates[kSearchStateRows][3],
+    int32_t state_rows,
     uint64_t collected_goals,
     uint64_t lift_states,
-    uint16_t orange_depth,
+    uint16_t orange_word,
     bool authored_gates) {
   uint64_t hash = 0xcbf29ce484222325ULL;
-  for (int32_t entity = 0; entity < entity_count; ++entity) {
+  for (int32_t entity = 0; entity < state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       hash ^= static_cast<uint16_t>(coordinates[entity][axis]);
       hash *= 0x100000001b3ULL;
@@ -267,10 +273,10 @@ uint64_t HashState(
   hash *= 0x100000001b3ULL;
   hash ^= lift_states;
   hash *= 0x100000001b3ULL;
-  // Preserve the common depth-zero hash path exactly. Equality still compares
+  // Preserve the common zero-wall hash path exactly. Equality still compares
   // the field, while active orange states receive a distinct mixed suffix.
-  if (orange_depth != 0) {
-    hash ^= orange_depth;
+  if (orange_word != 0) {
+    hash ^= orange_word;
     hash *= 0x100000001b3ULL;
   }
   if (authored_gates) {
@@ -282,17 +288,17 @@ uint64_t HashState(
 
 bool CoordinatesEqual(
     const SearchNode& node,
-    const int16_t coordinates[kSearchDynamicEntityCapacity][3],
-    int32_t entity_count,
+    const int16_t coordinates[kSearchStateRows][3],
+    int32_t state_rows,
     uint64_t collected_goals,
     uint64_t lift_states,
-    uint16_t orange_depth,
+    uint16_t orange_word,
     bool authored_gates) {
   if (node.collected_goals != collected_goals ||
       node.lift_states != lift_states ||
-      node.orange_depth != orange_depth ||
+      node.orange_word != orange_word ||
       node.authored_gates != authored_gates) return false;
-  for (int32_t entity = 0; entity < entity_count; ++entity) {
+  for (int32_t entity = 0; entity < state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       if (node.coordinates[entity][axis] != coordinates[entity][axis]) {
         return false;
@@ -314,10 +320,10 @@ void StartHashGeneration(SearchData* data) {
 int32_t FindState(
     SearchData* data,
     uint64_t hash,
-    const int16_t coordinates[kSearchDynamicEntityCapacity][3],
+    const int16_t coordinates[kSearchStateRows][3],
     uint64_t collected_goals,
     uint64_t lift_states,
-    uint16_t orange_depth,
+    uint16_t orange_word,
     bool authored_gates) {
   int32_t slot = static_cast<int32_t>(hash) & kHashMask;
   for (;;) {
@@ -327,10 +333,10 @@ int32_t FindState(
         CoordinatesEqual(
             data->nodes[node],
             coordinates,
-            data->entity_count,
+            data->state_rows,
             collected_goals,
             lift_states,
-            orange_depth,
+            orange_word,
             authored_gates)) {
       return node;
     }
@@ -350,20 +356,20 @@ void InsertState(SearchData* data, uint64_t hash, int32_t node) {
 
 void StoreNodeCoordinates(
     SearchNode* node,
-    const int16_t coordinates[kSearchDynamicEntityCapacity][3],
-    int32_t entity_count,
+    const int16_t coordinates[kSearchStateRows][3],
+    int32_t state_rows,
     uint64_t collected_goals,
     uint64_t lift_states,
-    uint16_t orange_depth,
+    uint16_t orange_word,
     bool authored_gates) {
-  for (int32_t entity = 0; entity < entity_count; ++entity) {
+  for (int32_t entity = 0; entity < state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       node->coordinates[entity][axis] = coordinates[entity][axis];
     }
   }
   node->collected_goals = collected_goals;
   node->lift_states = lift_states;
-  node->orange_depth = orange_depth;
+  node->orange_word = orange_word;
   node->authored_gates = authored_gates;
 }
 
@@ -450,27 +456,66 @@ void HeapDecrease(SearchData* data, int32_t node) {
   if (position >= 0) HeapRaise(data, position);
 }
 
-void LoadNode(SearchData* data, const SearchNode& node) {
+// A jam can leave disconnected walls at different depths, even with a single
+// circuit. Store each anchor independently. Width is a power of two so a
+// depth never spans two words. Extra words travel with the node, including
+// when a browser solver saves its frontier and switches to another room.
+void RestoreWallDepths(SearchData* data, const SearchNode& node) {
+  if (data->wall_bits == 0) return;
+  const int32_t mask = (1 << data->wall_bits) - 1;
+  for (int32_t i = 0; i < data->wall_count; ++i) {
+    const int32_t bit = i * data->wall_bits;
+    const int32_t extra = bit / 16 - 1;
+    const uint16_t word = extra < 0 ? node.orange_word
+        : static_cast<uint16_t>(node.coordinates[data->entity_count + extra / 3][extra % 3]);
+    Voxel& wall = data->scene[data->wall_indices[i]];
+    wall.generic_id = SearchOrangeWallValueForDepth(
+        wall.generic_id, (word >> (bit % 16)) & mask);
+  }
+}
+
+void CaptureWallDepths(SearchData* data) {
+  data->candidate_orange_word = 0;
+  if (data->wall_bits == 0) return;
+  for (int32_t row = data->entity_count; row < data->state_rows; ++row) {
+    for (int32_t axis = 0; axis < 3; ++axis) data->candidate[row][axis] = 0;
+  }
+  for (int32_t i = 0; i < data->wall_count; ++i) {
+    const int32_t bit = i * data->wall_bits;
+    const int32_t extra = bit / 16 - 1;
+    const int32_t depth = SearchOrangeWallDepth(
+        data->scene[data->wall_indices[i]].generic_id);
+    const uint16_t shifted = static_cast<uint16_t>(depth << (bit % 16));
+    if (extra < 0) {
+      data->candidate_orange_word |= shifted;
+    } else {
+      int16_t& word = data->candidate[data->entity_count + extra / 3][extra % 3];
+      word = static_cast<int16_t>(static_cast<uint16_t>(word) | shifted);
+    }
+  }
+}
+
+void LoadNode(SearchData* data, const SearchNode& node,
+              const int16_t* local_player = nullptr) {
+  RestoreWallDepths(data, node);
   for (int32_t dynamic = 0; dynamic < data->dynamic_voxel_count; ++dynamic) {
     const int32_t entity = data->voxel_entities[dynamic];
-    if (entity < 0) {
-      if (IsOrangeWallRole(data->scene[dynamic].role)) {
-        data->scene[dynamic].generic_id = SearchOrangeWallValueForDepth(
-            data->scene[dynamic].generic_id, node.orange_depth);
-      }
-      continue;
-    }
-    const int32_t anchor_x = DecodeCoordinate(node.coordinates[entity][0]);
+    if (entity < 0) continue;
+    // Apply a local walk to every voxel of a rigid player before evaluating
+    // support, gates and goals. Replacing just its first cell deforms it.
+    const int16_t* position = local_player != nullptr && entity == data->player_entity
+        ? local_player : node.coordinates[entity];
+    const int32_t anchor_x = DecodeCoordinate(position[0]);
     if (anchor_x < 0) {
       data->scene[dynamic].x = -1;
       continue;
     }
     data->scene[dynamic].x = anchor_x + data->base_offsets[dynamic][0];
     data->scene[dynamic].y =
-        DecodeCoordinate(node.coordinates[entity][1]) +
+        DecodeCoordinate(position[1]) +
         data->base_offsets[dynamic][1];
     data->scene[dynamic].z =
-        DecodeCoordinate(node.coordinates[entity][2]) +
+        DecodeCoordinate(position[2]) +
         data->base_offsets[dynamic][2];
     if (data->entity_roles[entity] == kFloatingFloorRole) {
       const bool filled =
@@ -482,8 +527,9 @@ void LoadNode(SearchData* data, const SearchNode& node) {
           ? kFilledFloatingFloor
           : data->entity_generic_ids[entity];
     } else if (data->scene[dynamic].role == kPlayerLiftRole ||
-               data->scene[dynamic].role == kPuncherRole) {
-      // Both fixtures encode orientation plus one mutable state bit. Restore
+               data->scene[dynamic].role == kPuncherRole ||
+               data->scene[dynamic].role == kOrangeButtonRole) {
+      // These fixtures encode orientation plus one mutable state bit. Restore
       // it from this node so sibling simulations cannot share mechanism state.
       const int32_t authored_id = data->entity_generic_ids[entity];
       const int32_t orientation_base = authored_id >= 0
@@ -492,11 +538,6 @@ void LoadNode(SearchData* data, const SearchNode& node) {
       data->scene[dynamic].generic_id =
           orientation_base +
           ((node.lift_states & (uint64_t{1} << entity)) != 0 ? 1 : 0);
-    } else if (data->scene[dynamic].role == kOrangeButtonRole) {
-      const int32_t authored_id = data->entity_generic_ids[entity];
-      data->scene[dynamic].generic_id = authored_id >= 0
-          ? authored_id - authored_id % 2
-          : 0;
     }
   }
   for (int32_t goal = 0; goal < data->goal_count; ++goal) {
@@ -511,7 +552,7 @@ void LoadNode(SearchData* data, const SearchNode& node) {
 
 bool CaptureCandidate(SearchData* data) {
   data->candidate_lift_states = 0;
-  data->candidate_orange_depth = 0;
+  CaptureWallDepths(data);
   data->candidate_authored_gates = false;
   for (int32_t i = 0; i < data->gate_count; ++i) {
     const int32_t index = data->gate_indices[i];
@@ -531,7 +572,8 @@ bool CaptureCandidate(SearchData* data) {
   }
   for (int32_t entity = 0; entity < data->entity_count; ++entity) {
     const Voxel& anchor = data->scene[data->entity_anchors[entity]];
-    if ((anchor.role == kPlayerLiftRole || anchor.role == kPuncherRole) &&
+    if ((anchor.role == kPlayerLiftRole || anchor.role == kPuncherRole ||
+         anchor.role == kOrangeButtonRole) &&
         anchor.generic_id >= 0 &&
         anchor.generic_id % 2 != 0) {
       data->candidate_lift_states |= uint64_t{1} << entity;
@@ -548,15 +590,6 @@ bool CaptureCandidate(SearchData* data) {
         !EncodeCoordinate(y, &data->candidate[entity][1]) ||
         !EncodeCoordinate(z, &data->candidate[entity][2])) {
       return false;
-    }
-  }
-  for (int32_t index = 0; index < data->dynamic_voxel_count; ++index) {
-    if (IsOrangeWallRole(data->scene[index].role)) {
-      data->candidate_orange_depth = static_cast<uint16_t>(
-          SearchOrangeWallDepth(data->scene[index].generic_id) > UINT16_MAX
-                ? UINT16_MAX
-                : SearchOrangeWallDepth(data->scene[index].generic_id));
-      break;
     }
   }
   data->candidate_collected_goals = 0;
@@ -592,7 +625,7 @@ void BuildPassiveCandidate(
     const SearchNode& parent,
     const int16_t player_coordinates[3],
     uint64_t collected_goals) {
-  for (int32_t entity = 0; entity < data->entity_count; ++entity) {
+  for (int32_t entity = 0; entity < data->state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       data->candidate[entity][axis] = parent.coordinates[entity][axis];
     }
@@ -602,7 +635,7 @@ void BuildPassiveCandidate(
   data->candidate[data->player_entity][2] = player_coordinates[2];
   data->candidate_collected_goals = collected_goals;
   data->candidate_lift_states = parent.lift_states;
-  data->candidate_orange_depth = parent.orange_depth;
+  data->candidate_orange_word = parent.orange_word;
   data->candidate_authored_gates = parent.authored_gates;
 }
 
@@ -674,12 +707,22 @@ bool SceneIsSettled(const SearchData* data, int32_t width, int32_t height) {
   return true;
 }
 
+bool WallDepthsChanged(const SearchData* data, const SearchNode& parent) {
+  if (data->candidate_orange_word != parent.orange_word) return true;
+  for (int32_t row = data->entity_count; row < data->state_rows; ++row) {
+    for (int32_t axis = 0; axis < 3; ++axis) {
+      if (data->candidate[row][axis] != parent.coordinates[row][axis]) return true;
+    }
+  }
+  return false;
+}
+
 bool DynamicObjectsChangedExceptPlayer(
     const SearchData* data,
     const SearchNode& parent) {
   if (data->candidate_authored_gates != parent.authored_gates) return true;
   if (data->candidate_lift_states != parent.lift_states) return true;
-  if (data->candidate_orange_depth != parent.orange_depth) return true;
+  if (WallDepthsChanged(data, parent)) return true;
   for (int32_t entity = 0; entity < data->entity_count; ++entity) {
     if (entity == data->player_entity) continue;
     for (int32_t axis = 0; axis < 3; ++axis) {
@@ -705,10 +748,10 @@ bool AddGeneralNode(
   ++*generated;
   const uint64_t hash = HashState(
       data->candidate,
-      data->entity_count,
+      data->state_rows,
       data->candidate_collected_goals,
       data->candidate_lift_states,
-      data->candidate_orange_depth,
+      data->candidate_orange_word,
       data->candidate_authored_gates);
   const int32_t existing = FindState(
       data,
@@ -716,7 +759,7 @@ bool AddGeneralNode(
       data->candidate,
       data->candidate_collected_goals,
       data->candidate_lift_states,
-      data->candidate_orange_depth,
+      data->candidate_orange_word,
       data->candidate_authored_gates);
   if (existing >= 0) {
     ++*transpositions;
@@ -738,14 +781,14 @@ bool AddGeneralNode(
   }
   const int32_t index = (*node_count)++;
   SearchNode& child = data->nodes[index];
-  child.coordinates = data->node_coordinates + index * data->entity_count;
+  child.coordinates = data->node_coordinates + index * data->state_rows;
   StoreNodeCoordinates(
       &child,
       data->candidate,
-      data->entity_count,
+      data->state_rows,
       data->candidate_collected_goals,
       data->candidate_lift_states,
-      data->candidate_orange_depth,
+      data->candidate_orange_word,
       data->candidate_authored_gates);
   child.parent = static_cast<uint32_t>(parent);
   child.cost = cost;
@@ -785,11 +828,8 @@ bool LoadLocalCommandSource(
     SearchData* data,
     const SearchNode& parent,
     int32_t local_state) {
-  LoadNode(data, parent);
-  Voxel& player = data->scene[data->player_index];
-  player.x = DecodeCoordinate(data->local_coordinates[local_state][0]);
-  player.y = DecodeCoordinate(data->local_coordinates[local_state][1]);
-  player.z = DecodeCoordinate(data->local_coordinates[local_state][2]);
+  LoadNode(data, parent, data->local_coordinates[local_state]);
+  const Voxel& player = data->scene[data->player_index];
   // Derive settled gates only after restoring this local player coordinate.
   RestoreSearchPlayerGates(data, parent.authored_gates);
   return player.x >= 0;
@@ -1187,9 +1227,16 @@ bool InitializeSearch(
   if (*maximum_nodes > kSearchNodeCapacity) {
     *maximum_nodes = kSearchNodeCapacity;
   }
-  // Search stores one room-wide orange depth. Transient connected-world
-  // scopes belong to command simulation and cannot be collapsed into it.
+  // Never collapse transient connected-world scopes into room-local search.
+  int32_t button_count = 0;
+  int32_t maximum_depth = 0;
   for (int32_t index = 0; index < count; ++index) {
+    if (voxels[index].role == kOrangeButtonRole) ++button_count;
+    if (IsOrangeWallRole(voxels[index].role)) {
+      const int32_t depth = SearchOrangeWallDepth(voxels[index].generic_id);
+      if (depth > UINT16_MAX) return false;
+      if (depth > maximum_depth) maximum_depth = depth;
+    }
     if ((voxels[index].role == kOrangeButtonRole || IsOrangeWallRole(voxels[index].role)) &&
         voxels[index].generic_id >= 0 && (voxels[index].generic_id & kOrangeScopedIdFlag) != 0) {
       return false;
@@ -1218,6 +1265,7 @@ bool InitializeSearch(
   data->player_entity = -1;
   data->goal_count = 0;
   data->gate_count = 0;
+  data->wall_count = 0;
   int32_t static_count = 0;
 
   // Dynamic entities first enables the physics engine's compact hot paths.
@@ -1232,7 +1280,8 @@ bool InitializeSearch(
         voxels[source].role == kPlayerRole) {
       for (int32_t candidate = 0; candidate < data->entity_count; ++candidate) {
         if (data->entity_roles[candidate] == family_role &&
-            data->entity_generic_ids[candidate] == voxels[source].generic_id) {
+            (family_role == kPlayerRole ||
+             data->entity_generic_ids[candidate] == voxels[source].generic_id)) {
           entity = candidate;
           break;
         }
@@ -1267,6 +1316,8 @@ bool InitializeSearch(
     if (voxels[source].role == kPlayerGateRole) {
       data->gate_indices[data->gate_count++] = target;
       data->base_offsets[target][0] = voxels[source].generic_id;
+    } else {
+      data->wall_indices[data->wall_count++] = target;
     }
   }
   static_count = data->dynamic_voxel_count;
@@ -1289,8 +1340,19 @@ bool InitializeSearch(
       (require_goals && data->goal_count <= 0)) {
     return false;
   }
+  // The initial depth may exceed the number of buttons, but a wall can
+  // only step toward the current count. Reserve 1, 2, 4, 8 or 16 bits each.
+  if (button_count > maximum_depth) maximum_depth = button_count;
+  data->wall_bits = 0;
+  if (data->wall_count > 0 && maximum_depth > 0) {
+    data->wall_bits = 1;
+    while (maximum_depth >= (1 << data->wall_bits)) data->wall_bits *= 2;
+  }
+  const int32_t wall_words = (data->wall_count * data->wall_bits + 15) / 16;
+  const int32_t extra_words = wall_words > 0 ? wall_words - 1 : 0;
+  data->state_rows = data->entity_count + (extra_words + 2) / 3;
   const int32_t coordinate_limited_nodes =
-      kSearchCoordinateCapacity / data->entity_count;
+      kSearchCoordinateCapacity / data->state_rows;
   if (*maximum_nodes > coordinate_limited_nodes) {
     *maximum_nodes = coordinate_limited_nodes;
   }
@@ -1311,10 +1373,10 @@ bool InitializeSearch(
   StoreNodeCoordinates(
       &root,
       data->candidate,
-      data->entity_count,
+      data->state_rows,
       data->candidate_collected_goals,
       data->candidate_lift_states,
-      data->candidate_orange_depth,
+      data->candidate_orange_word,
       data->candidate_authored_gates);
   root.parent = 0;
   root.cost = 0;
@@ -1325,10 +1387,10 @@ bool InitializeSearch(
   StartHashGeneration(data);
   InsertState(data, HashState(
       root.coordinates,
-      data->entity_count,
+      data->state_rows,
       root.collected_goals,
       root.lift_states,
-      root.orange_depth,
+      root.orange_word,
       root.authored_gates), 0);
   return true;
 }

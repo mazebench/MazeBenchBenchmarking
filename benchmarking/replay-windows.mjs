@@ -3,12 +3,14 @@ import path from 'node:path';
 import { V2_WORLD_FORMAT } from '../render/v1/voxel-world-v2.mjs';
 import { verifyRunIntegrity } from './v1/integrity.mjs';
 import { isIncremental, verifyJournal } from './storage/journal.mjs';
+import { ACTION_LOG } from './storage/action-log.mjs';
 import { openAsciiReplay } from './ascii-replay-source.mjs';
 import { indexReplay, readReplayWindow, windowSize } from './replay-window-index.mjs';
 import { RecordedReplayBuilder } from './recorded-replay.mjs';
 
-export function replayWorld(assets, manifest) {
-  const rooms = assets.rooms.map(room => assets.liveWorld?.room(room.fileName,0) || room);
+export function replayWorld(assets, manifest, startingWorld) {
+  const rooms = assets.rooms.map(room =>
+    assets.liveWorld?.room(room.fileName, startingWorld?.rooms[room.fileName].revision ?? 0) || room);
   return {storageFormat:V2_WORLD_FORMAT,columns:[...new Set(rooms.map(room=>room.position[0]))].sort(),rows:[...new Set(rooms.map(room=>room.position[1]))].sort(),
     roomWidth:assets.roomWidth,roomHeight:assets.roomHeight,rooms,blocks:assets.blocks,
     asciiRenderer: manifest.files?.['engine/v1/ascii-v2.json'] ? 2 : 1,
@@ -36,6 +38,7 @@ const epochOf = head => `${head.generation}:${head.historyEpoch || head.generati
 export class ReplayWindows {
   indexes = new Map();
   loading = new Map();
+  constructor(verifyVision) { this.verifyVision = verifyVision; }
 
   async chunk(root, directory, cursor) {
     // Serialize requests per run. Concurrent tabs share the authenticated
@@ -50,15 +53,22 @@ export class ReplayWindows {
   async build(root, directory, cursor) {
     if (!isIncremental(directory)) return null;
     const head = verifyJournal(directory), epoch = epochOf(head);
-    // Rewritten histories, pre-journal moves and vision recordings keep their
-    // existing sequential decoder. Only append-only ASCII logs have 1:1 offsets.
+    // Rewritten histories, pre-journal moves and older Vision recordings
+    // retain their sequential decoder.
     if (head.revision !== head.summary.action_count || (head.historyEpoch && head.historyEpoch !== head.generation)) return null;
     const metadata = JSON.parse(await readFile(path.join(directory, 'run.json'), 'utf8'));
-    if (metadata.observation_mode === 'vision') return null;
+    const vision = metadata.observation_mode === 'vision';
+    if (head.encoding === ACTION_LOG && vision !== (head.display?.observation_mode === 'vision'))
+      throw new Error('The recorded observation mode changed.');
+    if (vision) {
+      if (head.encoding !== ACTION_LOG) return null;
+      await this.verifyVision(root, directory, metadata);
+    }
     const prior = this.indexes.get(directory);
     const index = await indexReplay(directory, head, prior?.index);
     const current = {index};
-    if (prior?.index.generation === index.generation && prior.index.revision <= index.revision) current.live = prior.live;
+    if (prior?.index.generation === index.generation && prior.index.encoding === index.encoding &&
+        prior.index.revision <= index.revision) current.live = prior.live;
     this.indexes.delete(directory);
     this.indexes.set(directory, current);
     if (this.indexes.size > 2) this.indexes.delete(this.indexes.keys().next().value);
@@ -75,7 +85,7 @@ export class ReplayWindows {
     } else {
       source = await openAsciiReplay(root, directory, metadata, window);
       const manifest = JSON.parse(await readFile(path.join(directory, 'integrity.json'), 'utf8'));
-      builder = new RecordedReplayBuilder(replayWorld(source.runtime.assets, manifest));
+      builder = new RecordedReplayBuilder(replayWorld(source.runtime.assets, manifest, source.startingWorld));
       if (from) seedBuilder(builder, window.board);
     }
     const {assets} = source.runtime, {world} = builder;
@@ -91,7 +101,7 @@ export class ReplayWindows {
     // Keep only a partial tail so polling a growing run compiles new moves once.
     if (end === index.revision && builder.clips.length < windowSize) current.live = {from, source, builder};
     return {windowed:true, epoch, from, action_count:end, total_action_count:index.revision,
-      complete:end === index.revision, observation_mode:'ascii', windowSize, gemMoves:[...index.gemMoves],
+      complete:end === index.revision, observation_mode:vision ? 'vision' : 'ascii', windowSize, gemMoves:[...index.gemMoves],
       ...(cursor.epoch === epoch ? {} : {world}), movie:builder.movie()};
   }
 }

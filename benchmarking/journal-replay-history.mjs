@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { verifyJournal } from './storage/journal.mjs';
+import { decodedAction } from './storage/action-log.mjs';
 import { readCheckpointJson } from './v1/checkpoint-json.mjs';
 import { safeOpenFile, safeReadFile } from './v1/safe-files.mjs';
 
@@ -19,6 +20,12 @@ export async function readJournalReplayHistory(directory) {
   const source = extending ? prior.history : await readCheckpointJson(directory, `${folder}/base-state.json`);
   const history = { actions: source.actions.slice(), actionCount: source.actionCount, createdAt: source.createdAt };
   await scanReplayEntries(directory, extending ? prior : null, head, entry => {
+    if (entry.move) {
+      if (entry.revision !== history.actionCount + 1) throw verificationError();
+      history.actions.push(decodedAction(entry.move, entry.revision));
+      history.actionCount = entry.revision;
+      return;
+    }
     const {set = {}, arrays = {}} = entry.state;
     if (Object.hasOwn(set, 'actions')) history.actions = set.actions;
     if (Object.hasOwn(set, 'actionCount')) history.actionCount = set.actionCount;

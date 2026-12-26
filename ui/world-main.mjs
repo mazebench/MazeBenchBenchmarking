@@ -78,8 +78,8 @@ function select(hit) {
   const roomLabel = hit.room.position.join("×");
   updateHighlights();
   elements.selectedRoom.textContent = roomLabel;
-  elements.roomPlay.href = `./play/v1/?room=${routeRoom}`;
-  elements.roomPlay.setAttribute("aria-label", `Play room ${roomLabel}`);
+  elements.roomPlay.href = `./play/v1/?preview=1&room=${routeRoom}`;
+  elements.roomPlay.setAttribute("aria-label", `Preview room ${roomLabel}`);
   elements.roomEdit.href = `./editor/v1/?room=${routeRoom}`;
   elements.roomEdit.setAttribute("aria-label", `Edit room ${roomLabel}`);
   elements.editor.href = elements.roomEdit.href;

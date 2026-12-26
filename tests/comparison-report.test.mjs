@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {comparisonSeries} from '../benchmarking/comparison-report.mjs';
+import {activeTimeReport} from '../benchmarking/active-run-time.mjs';
 import {progressSeries,linearPath,logarithmicScale,LOG_COST_MINIMUM,capRunHistory} from '../benchmarking/ui/comparison-chart-data.mjs';
 import {scale} from '../benchmarking/ui/comparison-chart.mjs';
 const summary={action_count:3,actions:[
@@ -40,6 +41,42 @@ test('weighted thinking progress uses completed episodes and works without token
     [{x:0,y:1}, {x:3000,y:2}, {x:3750,y:2}]);
   assert.equal(comparisonSeries(summary, []).unavailable.thinking_ms, 'No completed thinking episodes recorded');
 });
+const at = second => Date.parse('2026-01-01T00:00:00Z') + second * 1000;
+const runtimeAxis = activeTimeReport({
+  samples: [0, 2, 6, 8].map(second => ({timestamp: at(second)})),
+  compactions: [{timestamp: at(7)}]
+}, [{boundaries: 3, active: true, gaps: [{start: at(3), end: at(5)}]}]).time_axis;
+
+test('total weighted time includes tool use and compaction, excludes downtime and retains the final plateau', () => {
+  const series = comparisonSeries(summary, [], {}, {}, [], runtimeAxis);
+  assert.deepEqual(progressSeries({series}, 'weighted_time_ms', 'gems').points,
+    [{x:0,y:0}, {x:2000,y:1}, {x:4000,y:2}, {x:6000,y:2}]);
+  assert.deepEqual(progressSeries({series}, 'weighted_time_ms', 'rooms').points,
+    [{x:0,y:1}, {x:3000,y:2}, {x:6000,y:2}]);
+  assert.equal(series.runtime.at(-1).weighted_time_ms, runtimeAxis.active_ms);
+  assert.equal(series.thinking.length, 0);
+  assert.equal(comparisonSeries(summary, [record(1)]).unavailable.weighted_time_ms, 'No runtime history recorded');
+});
+
+test('total weighted time uses the recorded speed on each side of a pause', () => {
+  const fast = comparisonSeries(summary, [], {service_tier:'fast'}, {}, [], runtimeAxis);
+  assert.equal(fast.runtime.at(-1).weighted_time_ms, 2 * runtimeAxis.active_ms);
+  const mixed = comparisonSeries(summary, [], {service_tier:'fast', service_tier_history:[
+    {at:new Date(at(0)).toISOString(),service_tier:'standard'},
+    {at:new Date(at(4)).toISOString(),service_tier:'fast'}
+  ]}, {}, [], runtimeAxis);
+  assert.deepEqual(mixed.runtime.map(p=>p.weighted_time_ms), [0,2000,3000,5000,9000]);
+});
+
+test('the runtime cap ends at the last in-budget response even between milestones', () => {
+  const records = [record(1), record(3), record(7,{input_tokens:201_000_000})];
+  const series = comparisonSeries(summary, records, {service_tier:'fast'}, {}, [], runtimeAxis);
+  const capped = capRunHistory(series);
+  assert.deepEqual(progressSeries({series:capped}, 'weighted_time_ms', 'gems').points,
+    [{x:0,y:0}, {x:4000,y:1}, {x:6000,y:1}]);
+  assert.equal(series.runtime.at(-1).weighted_time_ms, 12000);
+});
+
 test('comparison uses Standard rates at each timestamp across mixed and explicit speeds',()=>{
  const seen=[];
  const records=[record(1),record(3),{...record(5),service_tier:'priority'}];

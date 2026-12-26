@@ -1,4 +1,5 @@
 import { readCheckpointJson } from "./v1/checkpoint-json.mjs";
+import { serviceTierTimer } from "./active-run-time.mjs";
 import { isIncremental } from "./storage/journal.mjs";
 // Read-only dashboard measurements; never loaded by the agent or MCP.
 import { closeSync, fstatSync } from "node:fs";
@@ -181,22 +182,11 @@ function lastBefore(items, at, key) {
 }
 
 export function weightedThinkingDuration(start, end, metadata) {
-  const changes = (metadata.service_tier_history || []).map(entry => ({
-    at: Date.parse(entry.at), tier: entry.service_tier === "fast" ? "fast" : "standard"
-  })).filter(entry => Number.isFinite(entry.at)).sort((a, b) => a.at - b.at);
-  let tier = changes.length ? changes[0].tier : metadata.service_tier === "fast" ? "fast" : "standard";
-  let cursor = start, duration = 0;
-  for (const change of changes) {
-    if (change.at <= start) { tier = change.tier; continue; }
-    if (change.at >= end) break;
-    duration += (change.at - cursor) * (tier === "fast" ? 2 : 1);
-    cursor = change.at; tier = change.tier;
-  }
-  duration += Math.max(0, end - cursor) * (tier === "fast" ? 2 : 1);
-  return { weighted_duration_ms: duration, weight: tier === "fast" ? 2 : 1, service_tier: tier };
+  return serviceTierTimer(metadata)(start, end);
 }
 
 export function thinkingReport(timeline, { metadata, runnerActive, summary, activity = [], compactions = [], now = Date.now() }) {
+  const duration = serviceTierTimer(metadata);
   const actions = (summary.actions || []).map(action => ({ at: Date.parse(action.at), index: action.index, room: action.roomAfter }));
   const contexts = [...activity, ...(metadata.runtime_repairs || []).map(repair => ({
     at: Date.parse(repair.at), action_count: repair.action_count
@@ -205,7 +195,7 @@ export function thinkingReport(timeline, { metadata, runnerActive, summary, acti
     const action = lastBefore(actions, episode.started_at, "at");
     const tool = lastBefore(contexts, episode.started_at, "at");
     const count = tool?.action_count ?? action?.index ?? 0;
-    return { ...episode, ...weightedThinkingDuration(episode.started_at, episode.ended_at, metadata),
+    return { ...episode, ...duration(episode.started_at, episode.ended_at),
       action_count: count, room: action?.index === count ? action.room : null,
       compaction: compactions.some(event => event.timestamp <= episode.ended_at && (event.ended_at ?? event.timestamp) >= episode.started_at) };
   };

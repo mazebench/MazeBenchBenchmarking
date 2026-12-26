@@ -445,7 +445,7 @@ function updateCodingOptions() {
     off: "Game controls and the latest submission’s frames only.",
     python: "Run Python in a private workspace without network access or subprocesses.",
     any: "Run code in a private Docker workspace with Python, JavaScript, C++, Rust and other installed languages.",
-    notes: "Read and write one private plain-text notebook. No code execution."
+    notes: "Keep numbered notes by room and shared notes in misc. Entries are append-only. No code execution."
   };
   const prime = elements.provider.value === "prime-agent" ? " Prime uses direct inference for all four modes." : "";
   elements["launch-note"].textContent = descriptions[elements["coding-mode"].value] + prime;

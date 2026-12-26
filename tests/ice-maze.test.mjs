@@ -140,12 +140,12 @@ test("Ice integrity binds world, provider, scores, assets and Python condition",
 test("world adapters change only the MCP entrypoint in hardened CLI arguments", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "ice-cli-"));
   try {
-    await writeDirectToolModelCatalog(directory, "gpt-5.6-terra");
+    const model = "local-fixture", sourcePath = path.join(directory, "models.json");
+    await writeFile(sourcePath, JSON.stringify({ models: [{ slug: model }] }));
+    const catalog = await writeDirectToolModelCatalog(directory, model, { sourcePath });
     for (const toolsEnabled of [false, true]) for (const resume of [false, true]) {
-      const options = { projectRoot: root, runDirectory: directory, agentDirectory: path.join(directory, "agent-cwd"), model: "gpt-5.6-terra", effort: "low", toolsEnabled, prompt: "play",
-        modelCatalogPath: path.join(directory, "sandbox-state/direct-model-catalog.json"), ...(resume ? { resumeThreadId: "same-thread", resumeSessionId: "same-session" } : {}) };
-      // Use the catalog path returned by the existing boundary helper.
-      const catalog = await writeDirectToolModelCatalog(directory, options.model); options.modelCatalogPath = path.join(directory, catalog.file);
+      const options = { projectRoot: root, runDirectory: directory, agentDirectory: path.join(directory, "agent-cwd"), model, effort: "low", toolsEnabled, prompt: "play",
+        modelCatalogPath: path.join(directory, catalog.file), ...(resume ? { resumeThreadId: "same-thread", resumeSessionId: "same-session" } : {}) };
       const original = buildCodexArguments(options), args = buildIceCodexArguments(options);
       assert.equal(args.length, original.length); assert.equal(args.filter((value, i) => value !== original[i]).length, 1);
       assert(args.some(value => value.includes("benchmarking/worlds/mcp-server.mjs")));
@@ -153,7 +153,9 @@ test("world adapters change only the MCP entrypoint in hardened CLI arguments", 
       assert.equal(iceClaude.length, baseClaude.length); assert.equal(iceClaude.filter((value, i) => value !== baseClaude[i]).length, 1);
     }
     const supervisor = new BenchmarkSupervisor(root);
-    assert.equal((await supervisor.validateSpec({ world: "ice-maze", model: "gpt-5.6-terra" })).startRoom, "Level 1");
+    supervisor.models = async () => ({ default_model: model, models: [{ id: model, provider: "codex", efforts: ["low"], default_effort: "low" }] });
+    assert.equal((await supervisor.validateSpec({ world: "ice-maze", model })).startRoom, "Level 1");
+    await assert.rejects(() => supervisor.validateSpec({ world: "ice-maze", model: "missing" }), /not available through codex/);
     await assert.rejects(() => supervisor.validateSpec({ world: "secret" }), /Unknown/);
     await assert.rejects(() => supervisor.validateSpec({ world: "ice-maze", start_level: 30 }), /level 1/);
   } finally { await rm(directory, { recursive: true, force: true }); }

@@ -22,7 +22,7 @@ export class VisionRenderer {
     await this.page.route('**/*',async route=>{
       const url=new URL(route.request().url()),relative=decodeURIComponent(url.pathname).slice(1);
       if(url.origin!=='http://vision-render.invalid'||route.request().method()!=='GET'||relative.split('/').some(p=>p==='..'||p.startsWith('.'))||
-        !(/^(render\/(v1|vendor)\/.*\.(mjs|js|glb)|benchmarking\/vision\/render-page\.(html|mjs))$/.test(relative)))return route.abort();
+        !(/^(render\/(v1|vendor)\/.*\.(mjs|js|glb)|render\/portal-spiral\.mjs|benchmarking\/vision\/render-page\.(html|mjs))$/.test(relative)))return route.abort();
       try{const body=await readFile(path.join(this.root,relative));await route.fulfill({status:200,contentType:relative.endsWith('.html')?'text/html':relative.endsWith('.glb')?'model/gltf-binary':'text/javascript',body});}catch{await route.abort();}
     });
     await this.page.goto('http://vision-render.invalid/benchmarking/vision/render-page.html');

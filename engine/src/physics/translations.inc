@@ -47,8 +47,9 @@ bool TranslateMovingObjects(
         continue;
       }
       if (occupant >= 0) {
-        if (occupant == player_index) {
-          if (!player_moves_horizontally) return false;
+        if (IsSingletonPlayerVoxel(occupant, player_index)) {
+          if (!player_moves_horizontally ||
+              !PlayerCellIsFreeAfterDeparture(voxels, player_index)) return false;
         } else if (g_voxel_object[occupant] != 0) {
           return false;
         }
@@ -96,8 +97,9 @@ bool TranslateMovingObjects(
           continue;
         }
         if (occupant < 0) continue;
-        if (occupant == player_index) {
-          if (player_moves_horizontally) continue;
+        if (IsSingletonPlayerVoxel(occupant, player_index)) {
+          if (player_moves_horizontally &&
+              PlayerCellIsFreeAfterDeparture(voxels, player_index)) continue;
           return false;
         }
         const int32_t other_object = g_voxel_object[occupant];
@@ -107,7 +109,7 @@ bool TranslateMovingObjects(
                 voxels, other_object, object, width, height)) {
           continue;
         }
-        if (other_object >= 0 && g_object_falling[other_object] != 0 &&
+        if (FallingObjectCanVacate(other_object) &&
             g_moving_objects[other_object] == 0) {
           // The occupant's synchronized downward proposal vacates this cell.
           // A vertical stack can refill it in the same tick, however, in which
@@ -136,6 +138,10 @@ bool TranslateMovingObjects(
     BuildCarriedObjects(
         voxels, player_index, carry_from_player, width, height,
         player_moves_horizontally, !carry_from_player);
+    // Carry closure can move the player's support as a passenger itself.
+    // Its own rider can now vacate even if a separate walk was impossible.
+    const bool player_vacates = player_moves_horizontally ||
+        (!carry_from_player && MovingPlayerCarrier(voxels, player_index, width, height) >= 0);
     bool added_mandatory = false;
     const bool changed = ResolveCarriedCollisions(
         voxels,
@@ -146,6 +152,7 @@ bool TranslateMovingObjects(
         width,
         height,
         allow_push,
+        player_vacates,
         added_mandatory);
     if (!changed) break;
     if (added_mandatory) {
@@ -176,7 +183,9 @@ bool TranslateMovingObjects(
                     voxel, occupant >= 0 ? &voxels[occupant] : nullptr)) {
               continue;
             }
-            if (occupant < 0 || occupant == player_index) continue;
+            if (occupant < 0 ||
+                (player_vacates && IsSingletonPlayerVoxel(occupant, player_index) &&
+                 PlayerCellIsFreeAfterDeparture(voxels, player_index))) continue;
             const int32_t other = g_voxel_object[occupant];
             if (other == object ||
                 (other >= 0 && g_mandatory_objects[other] != 0)) {
@@ -227,36 +236,16 @@ bool TranslateMovingObjects(
     found_moving |= g_moving_objects[object] != 0;
   }
   if (!commit_translation) return true;
-  if (!found_moving) {
-    if (advance_unmoved_gravity) {
-      AdvanceUnmovedGravityOneStep(
-          voxels,
-          count,
-          width,
-          height,
-          player_index,
-          dx,
-          dy,
-          player_moves_horizontally);
-    }
-    return true;
-  }
-
   // Commit already-armed vertical proposals before horizontal translation.
   // Collision validation above treats those source cells as vacating, while
   // the gravity resolver cancels any destination contested by a horizontal
   // proposal. Both axes therefore advance once in the same animation tick.
-  if (advance_unmoved_gravity) {
-    AdvanceUnmovedGravityOneStep(
-        voxels,
-        count,
-        width,
-        height,
-        player_index,
-        dx,
-        dy,
-        player_moves_horizontally);
+  if (advance_unmoved_gravity && !AdvanceUnmovedGravityOneStep(
+          voxels, count, width, height, player_index, dx, dy,
+          player_moves_horizontally, false, nullptr, dz)) {
+    return false;
   }
+  if (!found_moving) return true;
 
   for (int32_t object = 0; object < g_object_count; ++object) {
     if (g_moving_objects[object] == 0) continue;

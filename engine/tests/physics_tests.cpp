@@ -166,6 +166,34 @@ void TestPlayerGateBlockedByEveryPushableFamily() {
   }
 }
 
+void TestGateOccupancyOverridesOtherTriggers() {
+  // Two adjacent actors, or one on the ledge above the occupied gate. Both
+  // plates have a valid trigger. Only the empty plate may rise on tick two.
+  for (const char* kind : {"pushable", "weightless-pushable", "floating-floor",
+                           "clone", "player"}) {
+    const uint32_t role = Role(kind);
+    const bool actor = role == Role("clone") || role == Role("player");
+    voxelbench::Voxel voxels[] = {
+        {1, 3, actor ? 1 : 2, Role("player"), -1},
+        {2, actor ? 3 : 2, 1, role, role == Role("weightless-pushable") ? 17 : 0},
+        {2, 2, 1, Role("player-gate"), 0},
+        {1, 1, 1, Role("player-gate"), 0},
+        {2, 3, 0, Role("floor"), -1},
+        {2, 2, 0, Role("floor"), -1},
+        {1, 1, 0, Role("floor"), -1},
+        {1, 3, actor ? 0 : 1, actor ? Role("floor") : Role("solid"), -1},
+        {1, 2, actor ? 0 : 1, actor ? Role("floor") : Role("solid"), -1},
+    };
+    Check(voxelbench::simulate_turn(voxels, 9, 4, 4, 0) == 0,
+          "approaching two adjacent gates should run");
+    Check(voxels[0].y == 2 && voxels[0].z == (actor ? 1 : 2) &&
+              voxels[1].x == 2 && voxels[1].y == 2 && voxels[1].z == 1,
+          "the trigger and occupant must reach their respective cells");
+    Check(voxels[2].generic_id == 0 && voxels[3].generic_id == 1,
+          "an elevated or second trigger must not raise a gate through a body");
+  }
+}
+
 void TestPlayerIceSlide() {
   voxelbench::Voxel voxels[] = {
       {2, 4, 1, Role("player"), -1},
@@ -817,6 +845,165 @@ void TestBlockedCloneRampMomentumCompletes() {
   }
 }
 
+void TestAutonomousSlidesRespectPlayerLanding() {
+  static voxelbench::PhysicsWorkspace workspace;
+  for (const bool search : {false, true}) {
+    auto run = [&](voxelbench::Voxel* voxels, int32_t count, int32_t dynamic,
+                   int32_t width, int32_t height, int32_t direction) {
+      voxelbench::reset_workspace(&workspace);
+      if (search) {
+        Check(voxelbench::prepare_scene(
+                  &workspace, voxels, count, width, height, dynamic),
+              "the supported downhill scene should prepare");
+        return voxelbench::simulate_quiescent_turn(
+            &workspace, voxels, count, width, height, direction);
+      }
+      return voxelbench::simulate_turn(
+          &workspace, voxels, count, width, height, direction);
+    };
+
+    voxelbench::Voxel convoy[] = {
+        {1, 0, 2, Role("player"), -1}, {0, 0, 2, Role("clone"), 0},
+        {0, 0, 1, Role("ice-slope-right"), -1},
+        {1, 0, 1, Role("ice-slope-left"), -1},
+        {2, 0, 0, Role("ice-slope-left"), -1},
+    };
+    Check(run(convoy, 5, 2, 3, 1, 1) == 0 &&
+              convoy[0].x == 2 && convoy[0].z == 1 &&
+              convoy[1].x == 1 && convoy[1].z == 2,
+          "the clone may enter the player's old cell but not its downhill landing");
+
+    voxelbench::Voxel ramp[] = {
+        {1, 1, 2, Role("player"), -1},
+        {1, 0, 1, Role("blue-box-slope-right"), 0},
+        {1, 1, 1, Role("blue-box-slope-right"), 0},
+        {1, 1, 0, Role("ice-slope-right"), -1},
+        {0, 1, 0, Role("ice-slope-left"), -1},
+        {0, 0, 0, Role("floor"), -1},
+    };
+    Check(run(ramp, 6, 3, 2, 2, 0) == 0 &&
+              ramp[0].x == 0 && ramp[0].y == 0 && ramp[0].z == 1 &&
+              ramp[1].x == 1 && ramp[2].x == 1,
+          "a sliding ramp cannot arrive on the player leaving its surface");
+
+    // On tick two the clones turn onto a shared track, one above the
+    // other. The player is just beyond the ledge and will fall next.
+    voxelbench::Voxel ledge[] = {
+        {2, 2, 2, Role("player"), -1},
+        {1, 2, 2, Role("clone"), 1}, {0, 1, 2, Role("clone"), 2},
+        {0, 0, 0, Role("ice-slope-left"), -1},
+        {1, 0, 0, Role("ice-slope-right"), -1},
+        {2, 0, 0, Role("floor"), -1}, {0, 1, 1, Role("ice-slope-down"), -1},
+        {1, 1, 1, Role("ice"), -1}, {2, 1, 1, Role("ice"), -1},
+        {1, 2, 1, Role("floor"), -1}, {2, 2, 1, Role("floor"), -1},
+    };
+    Check(run(ledge, 11, 3, 3, 3, 0) == 0 &&
+              ledge[0].x == 2 && ledge[0].y == 0 && ledge[0].z == 1 &&
+              ledge[1].x == 1 && ledge[1].y == 0 && ledge[1].z == 2 &&
+              ledge[2].x == 1 && ledge[2].y == 0 && ledge[2].z == 1,
+          "a sliding stack must leave a falling player room to descend");
+  }
+}
+
+void TestClonePassengerCollisions() {
+  static voxelbench::PhysicsWorkspace workspace;
+  for (const bool search : {false, true}) {
+    auto run = [&](std::vector<voxelbench::Voxel>& voxels, int32_t dynamic,
+                   int32_t width, int32_t height, int32_t direction) {
+      const int32_t count = static_cast<int32_t>(voxels.size());
+      voxelbench::reset_workspace(&workspace);
+      if (search) {
+        Check(voxelbench::prepare_scene(
+                  &workspace, voxels.data(), count, width, height, dynamic),
+              "the clone scene should prepare for search");
+        return voxelbench::simulate_quiescent_turn(
+            &workspace, voxels.data(), count, width, height, direction);
+      }
+      return voxelbench::simulate_turn(
+          &workspace, voxels.data(), count, width, height, direction);
+    };
+
+    // The blocked ramp continuation clears momentum after the move. Both
+    // passengers must still follow their carrier for that first step.
+    std::vector<voxelbench::Voxel> ramp = {
+        {1, 1, 2, Role("player"), -1},
+        {1, 0, 1, Role("clone"), 2},
+        {1, 1, 1, Role("yellow-clone-slope-right"), 2},
+        {1, 0, 2, Role("pushable"), -1},
+    };
+    for (int32_t y = 0; y < 3; ++y) {
+      for (int32_t x = 0; x < 3; ++x) {
+        ramp.push_back({x, y, 0, Role("floor"), -1});
+      }
+    }
+    Check(run(ramp, 4, 3, 3, 2) == 0 && ramp[0].y == 2 && ramp[0].z == 2 &&
+              ramp[1].y == 1 && ramp[2].y == 2 && ramp[3].y == 1 && ramp[3].z == 2,
+          "a clone ramp must carry both passengers without stacking them in one cell");
+
+    std::vector<voxelbench::Voxel> ceiling = {
+        {0, 0, 2, Role("player"), -1}, {0, 0, 1, Role("clone"), 0},
+        {2, 0, 2, Role("solid"), -1},
+        {0, 0, 0, Role("floor"), -1}, {1, 0, 0, Role("ice"), -1},
+        {2, 0, 0, Role("floor"), -1}, {3, 0, 0, Role("floor"), -1},
+    };
+    Check(run(ceiling, 2, 4, 1, 1) == 0 && ceiling[0].x == 1 &&
+              ceiling[0].z == 1 && ceiling[1].x == 2 && ceiling[1].z == 1,
+          "a sliding clone must leave the player behind at a ceiling");
+
+    std::vector<voxelbench::Voxel> vacancy = {
+        {1, 0, 2, Role("player"), -1}, {0, 0, 2, Role("clone"), 0},
+        {0, 0, 1, Role("pushable"), -1}, {1, 0, 1, Role("ice-slope-right"), -1},
+        {2, 0, 1, Role("solid"), -1}, {0, 0, 0, Role("ice-slope-left"), -1},
+        {1, 0, 0, Role("floor"), -1}, {2, 0, 0, Role("floor"), -1},
+        {3, 0, 0, Role("floor"), -1},
+    };
+    Check(run(vacancy, 3, 4, 1, 1) == 0 && vacancy[0].x == 2 &&
+              vacancy[1].x == 1 && vacancy[1].z == 2 &&
+              vacancy[2].x == 0 && vacancy[2].z == 1,
+          "only one body may enter the departing player's cell");
+
+    std::vector<voxelbench::Voxel> waiting = {
+        {2, 0, 2, Role("player"), -1}, {0, 0, 1, Role("clone"), 7},
+        {0, 0, 2, Role("clone"), 8}, {1, 0, 2, Role("clone"), 8},
+        {2, 0, 1, Role("solid"), -1}, {0, 0, 0, Role("floor"), -1},
+        {1, 0, 0, Role("floor"), -1}, {2, 0, 0, Role("floor"), -1},
+    };
+    Check(run(waiting, 4, 3, 1, 1) == 0 && waiting[0].x == 2 &&
+              waiting[1].x == 1 && waiting[2].x == 0 && waiting[3].x == 1,
+          "an optional carried clone must stop at a stationary player");
+
+    // The upper clone only moves as a passenger of the lower one. The
+    // player on that upper clone still carries the entire wrapping box.
+    std::vector<voxelbench::Voxel> cargo = {
+        {1, 0, 3, Role("player"), -1},
+        {1, 0, 4, Role("weightless-pushable"), 0},
+        {2, 0, 4, Role("weightless-pushable"), 0},
+        {2, 0, 3, Role("weightless-pushable"), 0},
+        {1, 0, 2, Role("clone"), 1}, {1, 0, 1, Role("clone"), 2},
+        {0, 0, 0, Role("floor"), -1}, {1, 0, 0, Role("floor"), -1},
+        {2, 0, 0, Role("floor"), -1}, {3, 0, 0, Role("floor"), -1},
+    };
+    auto expected = cargo;
+    for (std::size_t i = 0; i < 6; ++i) --expected[i].x;
+    Check(run(cargo, 6, 4, 1, 3) == 0 && std::memcmp(cargo.data(), expected.data(),
+              cargo.size() * sizeof(voxelbench::Voxel)) == 0,
+          "a supported passenger stack may refill the carried player's empty cell");
+
+    std::vector<voxelbench::Voxel> ledge = {
+        {3, 0, 2, Role("player"), -1}, {4, 0, 2, Role("clone"), 0},
+        {1, 0, 2, Role("weightless-pushable"), 1},
+        {2, 0, 2, Role("weightless-pushable"), 1},
+        {1, 0, 1, Role("solid"), -1}, {3, 0, 1, Role("solid"), -1},
+        {4, 0, 1, Role("solid"), -1},
+    };
+    for (int32_t x = 0; x < 5; ++x) ledge.push_back({x, 0, 0, Role("floor"), -1});
+    const auto initial = ledge;
+    Check(run(ledge, 4, 5, 1, 3) == 0 && std::memcmp(ledge.data(), initial.data(),
+              ledge.size() * sizeof(voxelbench::Voxel)) == 0,
+          "an invalid step off a wall cannot promise a vacancy to a trailing clone");
+  }
+}
+
 void TestInterlockedPushDoesNotInventMomentum() {
   static voxelbench::PhysicsWorkspace workspace;
   static voxelbench::MotionState state;
@@ -866,6 +1053,64 @@ void TestInterlockedPushDoesNotInventMomentum() {
                 "a remote ramp cannot add translation or make the stack fall");
         }
       }
+    }
+  }
+}
+
+void TestDeferredSlopeCannotSuppressTheNextClone() {
+  static voxelbench::PhysicsWorkspace workspace;
+  const uint32_t slope = Role("ice-slope-right");
+  const uint32_t floor = Role("floor");
+  for (const bool prepared : {false, true}) {
+    voxelbench::reset_workspace(&workspace);
+    // A downhill body wants to enter the player's cell after the push.
+    // The room edge stops the push, so there is no following Ice tick.
+    voxelbench::Voxel blocked[] = {
+        {1, 1, 2, Role("weightless-pushable"), 0}, {1, 1, 1, slope, -1},
+        {0, 1, 0, floor, -1}, {0, 1, 1, Role("player"), -1},
+        {0, 0, 0, floor, -1}, {0, 0, 1, Role("pushable"), -1},
+    };
+    Check(voxelbench::simulate_turn(&workspace, blocked, 6, 2, 2, 0) == 0 &&
+              blocked[0].x == 1 && blocked[3].y == 1,
+          "the blocked shove must leave its deferred slope body in place");
+    voxelbench::Voxel next[] = {
+        {0, 1, 1, Role("clone"), 0}, {1, 0, 1, Role("player"), -1},
+        {0, 1, 0, floor, -1}, {0, 0, 0, floor, -1}, {1, 0, 0, slope, -1},
+    };
+    if (prepared) {
+      Check(voxelbench::prepare_scene(&workspace, next, 5, 2, 2, 2),
+            "the next room should prepare on the reused workspace");
+    }
+    Check(voxelbench::simulate_turn(&workspace, next, 5, 2, 2, 0) == 0 &&
+              next[0].x == 0 && next[0].y == 0 && next[0].z == 1,
+          "the next clone should walk even if it reuses the deferred body index");
+  }
+}
+
+void TestPlayerOnACarriedCrateKeepsCargoWhenBlocked() {
+  for (const bool prepared : {false, true}) {
+    auto workspace = std::make_unique<voxelbench::PhysicsWorkspace>();
+    voxelbench::reset_workspace(workspace.get());
+    for (const bool blocked : {true, true, false}) {
+      // A clone carries a crate supporting the player. Head cargo may
+      // follow the player across a gap only when the player moves too.
+      voxelbench::Voxel voxels[] = {
+          {0, 0, 1, Role("clone"), 1}, {0, 0, 2, Role("pushable"), -1},
+          {0, 0, 3, Role("player"), -1}, {0, 0, 4, Role("pushable"), -1},
+          {0, 0, 0, Role("ice-slope-left"), -1}, {1, 0, 0, Role("floor"), -1},
+          {1, 0, 3, Role("floor"), -1},
+      };
+      const int32_t count = blocked ? 7 : 6;
+      if (prepared) {
+        Check(voxelbench::prepare_scene(workspace.get(), voxels, count, 2, 1, 4),
+              "the carried player fixture should prepare");
+      }
+      Check(voxelbench::simulate_turn(workspace.get(), voxels, count, 2, 1, 1) == 0 &&
+                voxels[0].x == 1 && voxels[1].x == 1,
+            "the clone and lower crate should move together");
+      Check(voxels[2].x == (blocked ? 0 : 1) && voxels[2].z == (blocked ? 1 : 3) &&
+                voxels[3].x == voxels[2].x && voxels[3].z == voxels[2].z + 1,
+            "the top crate must stay with the player on fresh and repeated commands");
     }
   }
 }
@@ -2279,6 +2524,280 @@ void TestFallingRiderDoesNotExtendItsCarriersAbyss() {
   Check(voxels[0].x < 0 && voxels[1].x < 0 && voxels[2].x < 0 &&
             voxels[3].x < 0,
         "the rider and its carrier should leave the room together");
+}
+
+void TestOverhangingStackFallsPastAbyssInBothOrders() {
+  // Reduced from LxA. An inverted L rides a falling block, but its side
+  // reaches down to the same row. Neither body is stable world geometry.
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  for (const int32_t lowest : {0, -3}) {
+    for (const bool carrier_first : {false, true}) {
+      voxelbench::Voxel voxels[] = {
+          {0, 0, 1, Role("weightless-pushable"), 8},
+          {0, 0, 2, Role("weightless-pushable"), 8},
+          {1, 0, 2, Role("weightless-pushable"), 8},
+          {1, 0, 1, Role("weightless-pushable"), 7},
+          {3, 0, 1, Role("player"), -1}, {3, 0, 0, Role("floor"), -1},
+          {2, 0, lowest, Role("floor"), -1},
+      };
+      if (carrier_first) std::swap(voxels[0], voxels[3]);
+      const auto& carrier = voxels[carrier_first ? 0 : 3];
+      voxelbench::reset_workspace(&workspace);
+      voxelbench::reset_motion_state(&state);
+      auto step = [&]() {
+        return voxelbench::step_command_tick(&workspace, &state, voxels, 7, 4, 1, 1);
+      };
+      for (int32_t tick = 1; tick <= 2 - lowest; ++tick) {
+        Check(step() == voxelbench::TickResult::kMore && carrier.x == 1 &&
+                  carrier.z == 1 - tick && voxels[1].z == 2 - tick,
+              "both bodies should descend together through the lowest row");
+      }
+      Check(step() == voxelbench::TickResult::kMore && carrier.x == -1 &&
+                voxels[1].x == 0 && voxels[1].z == lowest - 1,
+            "only the shorter carrier should disappear first");
+      Check(step() == voxelbench::TickResult::kMore && voxels[0].x == -1 &&
+                voxels[1].x == -1 && voxels[2].x == -1 && voxels[3].x == -1,
+            "the entire rider should disappear one tick later");
+      Check(step() == voxelbench::TickResult::kComplete,
+            "the original blocked command should settle after the fall");
+    }
+  }
+}
+
+void TestOpposedSlopeReflectionsCannotKeepReversing() {
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  constexpr int32_t dx[] = {0, 1, 0, -1};
+  constexpr int32_t dy[] = {-1, 0, 1, 0};
+  const char* terrain[] = {"ice-slope-down", "ice-slope-left",
+                           "ice-slope-up", "ice-slope-right"};
+  const char* ramp[] = {"blue-box-slope-up", "blue-box-slope-right",
+                        "blue-box-slope-down", "blue-box-slope-left"};
+  for (int32_t d = 0; d < 4; ++d) {
+    for (const bool reverse : {false, true}) {
+      const int32_t x = 1 - dx[d];
+      const int32_t y = 1 - dy[d];
+      voxelbench::Voxel voxels[] = {
+          {x, y, 1, Role("player"), -1}, {x, y, 0, Role(terrain[d]), -1},
+          {1, 1, 0, Role(terrain[d]), -1}, {1, 1, 2, Role("clone"), 3},
+          {1, 1, 1, Role("weightless-pushable"), 4},
+          {1 + dx[d], 1 + dy[d], 1, Role(ramp[d]), 4},
+      };
+      if (reverse) std::swap(voxels[3], voxels[4]);
+      const auto& clone = voxels[reverse ? 4 : 3];
+      const auto& base = voxels[reverse ? 3 : 4];
+      voxelbench::reset_workspace(&workspace);
+      voxelbench::reset_motion_state(&state);
+      auto step = [&]() {
+        return voxelbench::step_command_tick(&workspace, &state, voxels, 6, 3, 3, d);
+      };
+      Check(step() == voxelbench::TickResult::kMore &&
+                clone.x == 1 + dx[d] && clone.y == 1 + dy[d] && clone.z == 2,
+            "the clone should step onto the end of the moving ramp");
+      Check(step() == voxelbench::TickResult::kComplete &&
+                clone.x == 1 + dx[d] && clone.y == 1 + dy[d] && clone.z == 2 &&
+                base.x == 1 && base.y == 1 && base.z == 1,
+            "opposing reflected bodies should stop without swapping cells");
+    }
+  }
+}
+
+void TestFallingCageDoesNotRestOnItsPassenger() {
+  // HxO. The player rides a cage that also surrounds it from above.
+  // The cage overhang reaches as low as the clone supporting its side.
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  for (const bool reverse : {false, true}) {
+    for (const int32_t floor_x : {0, 1, 2}) {
+      const uint32_t box = Role("weightless-pushable");
+      voxelbench::Voxel voxels[] = {
+          {0, 0, 2, Role("player"), -1}, {0, 0, 1, box, 0},
+          {0, 1, 1, box, 0}, {0, 1, 2, box, 0}, {0, 1, 3, box, 0},
+          {0, 0, 3, box, 0}, {1, 0, 3, box, 0}, {1, 0, 2, box, 0},
+          {1, 0, 1, Role("clone"), 2}, {0, 0, 4, box, 3},
+          {floor_x, 0, -2, Role("floor"), -1},
+      };
+      if (reverse) std::reverse(voxels + 1, voxels + 10);
+      const auto& clone = voxels[reverse ? 2 : 8];
+      const auto& roof = voxels[5];
+      const auto& load = voxels[reverse ? 1 : 9];
+      voxelbench::reset_workspace(&workspace);
+      voxelbench::reset_motion_state(&state);
+      auto result = voxelbench::TickResult::kMore;
+      for (int32_t tick = 1; tick <= 12 && result == voxelbench::TickResult::kMore; ++tick) {
+        result = voxelbench::step_command_tick(&workspace, &state, voxels, 11, 3, 2, 3);
+        if (tick <= 2) {
+          Check(voxels[0].z == 2 - tick && roof.z == 3 - tick &&
+                    load.z == 4 - tick && clone.z == 1 - tick,
+                "the clone, cage, passenger and load should descend together");
+        }
+      }
+      Check(result == voxelbench::TickResult::kComplete,
+            "a descending cage should settle or leave the room");
+      if (floor_x == 2) {
+        for (int32_t i = 0; i < 10; ++i) {
+          Check(voxels[i].x == -1, "every falling body should clear the abyss");
+        }
+      } else {
+        Check(voxels[0].x == 0 && voxels[0].z == 0 && roof.z == 1 && load.z == 2,
+              "a landed cage should carry its passenger and load intact");
+        Check(clone.x == (floor_x == 1 ? 1 : -1),
+              "only a supported clone should stay beneath the cage");
+      }
+    }
+  }
+}
+
+void TestGroundedPassengerSupportsCargoDuringAnotherFall() {
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  for (const bool reverse : {false, true}) {
+    for (const int32_t drop : {0, 3}) {
+      voxelbench::Voxel voxels[] = {
+          {0, 0, 3 + drop, Role("player"), -1},
+          {0, 0, 4 + drop, Role("weightless-pushable"), 1},
+          {0, 0, 2 + drop, Role("pushable"), -1},
+          {0, 0, 1 + drop, Role("pushable"), -1},
+          {1, 0, 1 + drop, Role("pushable"), -1},
+          {0, 0, 0, Role("floor"), -1},
+      };
+      if (reverse) std::reverse(voxels + 1, voxels + 5);
+      const auto& cargo = voxels[reverse ? 4 : 1];
+      const auto& loose = voxels[reverse ? 1 : 4];
+      voxelbench::reset_workspace(&workspace);
+      voxelbench::reset_motion_state(&state);
+      auto result = voxelbench::TickResult::kMore;
+      for (int32_t tick = 1; tick <= 10 && result == voxelbench::TickResult::kMore; ++tick) {
+        result = voxelbench::step_command_tick(&workspace, &state, voxels, 6, 2, 1, 3);
+        Check(cargo.z == voxels[0].z + 1 && voxels[0].z == 3 + std::max(0, drop - tick),
+              "cargo should follow a descending passenger and stop when the stack lands");
+      }
+      Check(result == voxelbench::TickResult::kComplete && loose.x == -1,
+            "the unrelated body should finish falling without displacing the stack");
+    }
+  }
+}
+
+void TestFallingBodiesSeparatedByAGap() {
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  const uint32_t box = Role("weightless-pushable");
+  for (const bool passenger : {false, true}) {
+    for (const bool reverse : {false, true}) {
+      // The lower shelf and the passenger have the same downward speed.
+      // A box can also sit inside the shelf beneath an overhanging roof.
+      voxelbench::Voxel voxels[] = {
+          {0, 0, 1, box, 1}, {1, 0, 1, box, 1}, {1, 0, 2, box, 1},
+          {1, 0, 3, box, 1}, {2, 0, -2, Role("floor"), -1},
+          {0, 0, 3, Role("player"), -1}, {1, 0, 4, box, 1},
+          {0, 0, 4, box, 1}, {0, 0, 2, Role("pushable"), -1},
+      };
+      if (!passenger) voxels[5] = {2, 0, -1, Role("player"), -1};
+      const int32_t count = passenger ? 6 : 9;
+      if (reverse) std::reverse(voxels, voxels + count);
+      voxelbench::reset_workspace(&workspace);
+      voxelbench::reset_motion_state(&state);
+      auto result = voxelbench::TickResult::kMore;
+      for (int32_t tick = 1; tick <= 14 && result == voxelbench::TickResult::kMore; ++tick) {
+        result = voxelbench::step_command_tick(&workspace, &state, voxels, count, 3, 1, 1);
+      }
+      Check(result == voxelbench::TickResult::kComplete,
+            "a falling shelf should not keep a distant passenger or its own roof aloft");
+      for (int32_t i = 0; i < count; ++i) {
+        const auto& v = voxels[i];
+        if (v.role == Role("floor")) continue;
+        Check(v.x == (!passenger && v.role == Role("player") ? 2 : -1),
+              "only the supported player should remain after the fall");
+      }
+    }
+  }
+}
+
+void TestInterlockedBoxFallsAwayFromGroundedBeam() {
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  const uint32_t box = Role("weightless-pushable");
+  for (const bool reverse : {false, true}) {
+    voxelbench::Voxel voxels[] = {
+        {0, 0, 3, box, 1}, {0, 0, 1, box, 1}, {1, 0, 1, box, 1},
+        {1, 0, 2, box, 1}, {1, 0, 3, box, 1},
+        {0, 0, 2, Role("pushable"), -1}, {1, 0, 0, Role("pushable"), -1},
+        {0, 0, 4, box, 2}, {1, 0, 4, box, 2}, {2, 0, 4, box, 2},
+        {2, 0, 1, Role("floor"), -1}, {1, 0, -6, Role("floor"), -1},
+        {3, 0, 1, Role("player"), -1}, {3, 0, 0, Role("floor"), -1},
+    };
+    if (reverse) std::reverse(voxels, voxels + 10);
+    const auto& beam = voxels[reverse ? 2 : 7];
+    const auto& cargo = voxels[reverse ? 4 : 5];
+    const auto& shelf = voxels[reverse ? 8 : 1];
+    voxelbench::reset_workspace(&workspace);
+    voxelbench::reset_motion_state(&state);
+    auto result = voxelbench::TickResult::kMore;
+    for (int32_t tick = 1; tick <= 10 && result == voxelbench::TickResult::kMore; ++tick) {
+      result = voxelbench::step_command_tick(&workspace, &state, voxels, 14, 4, 1, 1);
+      Check(beam.z == std::max(2, 4 - tick) && shelf.z == std::max(-4, 1 - tick) &&
+                cargo.z == shelf.z + 1,
+            "the beam should land on its own support while the cage and ordinary box fall");
+    }
+    Check(result == voxelbench::TickResult::kComplete && cargo.x == 0 && cargo.z == -3,
+          "the interlocked box should settle when its lower support reaches the floor");
+  }
+}
+
+void TestRisingGateCatchesPlayerAndCargo() {
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  for (const char* role : {"pushable", "weightless-pushable", "clone"}) {
+    voxelbench::Voxel voxels[] = {
+        {0, 0, 0, Role("player-gate"), 0},
+        {0, 0, 2, Role("player"), -1},
+        {0, 0, 3, Role(role), 1},
+    };
+    voxelbench::reset_workspace(&workspace);
+    voxelbench::reset_motion_state(&state);
+    auto step = [&]() {
+      return voxelbench::step_command_tick(&workspace, &state, voxels, 3, 1, 1, 0);
+    };
+    Check(step() == voxelbench::TickResult::kMore && voxels[0].generic_id == 0 &&
+              voxels[1].z == 1 && voxels[2].z == 2,
+          "the player and cargo should approach the lowered gate together");
+    Check(step() == voxelbench::TickResult::kMore && voxels[0].generic_id == 1 &&
+              voxels[1].z == 1 && voxels[2].z == 2,
+          "when the gate rises the player's cargo should stop too");
+    Check(step() == voxelbench::TickResult::kComplete &&
+              voxels[1].z == 1 && voxels[2].z == 2,
+          "the player and cargo should remain separate after landing");
+  }
+}
+
+void TestDescendingPlayerAndCrateCannotShareARow() {
+  static voxelbench::PhysicsWorkspace workspace;
+  static voxelbench::MotionState state;
+  for (const bool mirror : {false, true}) {
+    const int32_t start = mirror ? 2 : 0;
+    const int32_t edge = 2 - start;
+    const int32_t direction = mirror ? 3 : 1;
+    voxelbench::Voxel voxels[] = {
+        {1, 0, 1, Role("pushable"), -1},
+        {1, 0, 0, Role(mirror ? "ice-slope-right" : "ice-slope-left"), -1},
+        {start, 0, 1, Role("player"), -1},
+        {start, 0, 0, Role(mirror ? "ice-slope-left" : "ice-slope-right"), -1},
+    };
+    voxelbench::reset_workspace(&workspace);
+    voxelbench::reset_motion_state(&state);
+    auto step = [&]() {
+      return voxelbench::step_command_tick(&workspace, &state, voxels, 4, 3, 1, direction);
+    };
+    Check(step() == voxelbench::TickResult::kMore && voxels[0].x == edge &&
+              voxels[2].x == 1 && voxels[0].z == 1 && voxels[2].z == 1,
+          "pushing downhill should leave the crate above the gap");
+    Check(step() == voxelbench::TickResult::kMore && voxels[0].x == edge &&
+              voxels[2].x == edge && voxels[0].z == 1 && voxels[2].z == 0,
+          "the descending player should catch the crate on the lower row");
+    Check(step() == voxelbench::TickResult::kMore && voxels[0].z == 0 && voxels[2].z == -1,
+          "the player and crate should then fall one row apart");
+  }
 }
 
 void TestObjectAboveDescendingPlayerFallsInSameTick() {
@@ -3713,7 +4232,7 @@ void TestMountedLiftTransmitsItsCarriersPush() {
           const size_t moving_end = start.size();
           if (obstruction == 3) start.push_back({3, 1, 1, Role("pushable"), 14});
           if (obstruction == 4) start.push_back({4, 1, 1, Role("wall"), -1});
-          const size_t dynamic_count = start.size();
+          const auto dynamic_count = start.end() - start.begin();
           for (int32_t x = 0; x < 8; ++x) {
             for (int32_t y = 0; y < 8; ++y) start.push_back({x, y, 0, Role("floor"), -1});
           }
@@ -3776,6 +4295,53 @@ void TestMountedLiftTransmitsItsCarriersPush() {
               }
             }
           }
+        }
+      }
+    }
+  }
+}
+
+void TestMountedLiftCornerCarry() {
+  static voxelbench::PhysicsWorkspace workspace;
+  // MxA move 15. The raised west lift on the moving platform slides
+  // under the east plate of a separate cube on a stationary ledge.
+  for (const bool direct : {false, true}) {
+    for (const bool raised : {false, true}) {
+      const int32_t x = direct ? 2 : 1;
+      std::vector<voxelbench::Voxel> scene = {
+          {3, 3, 1, Role("player"), -1},
+          {3, 2, 1, Role("weightless-pushable"), 0},
+          {2, 2, 1, Role("player-lift"), 9},
+          {x, 2, 2, Role("weightless-pushable"), 1},
+          {x + 1, 2, 2, Role("player-lift"), raised ? 5 : 4},
+          {1, 2, 1, Role("solid"), -1},
+          {1, 1, 1, Role("solid"), -1},
+      };
+      for (int32_t row = 0; row < 5; ++row) {
+        for (int32_t col = 0; col < 5; ++col) {
+          scene.push_back({col, row, 0, Role("floor"), -1});
+        }
+      }
+      auto expected = scene;
+      const size_t moving = direct || raised ? 5 : 3;
+      for (size_t i = 0; i < moving; ++i) --expected[i].y;
+      for (const bool prepared : {false, true}) {
+        for (const bool reversed : {false, true}) {
+          auto actual = scene;
+          if (reversed) std::reverse(actual.begin(), actual.begin() + 5);
+          const int32_t count = static_cast<int32_t>(actual.size());
+          voxelbench::reset_workspace(&workspace);
+          if (prepared) {
+            Check(voxelbench::prepare_scene(&workspace, actual.data(), count, 5, 5, 5),
+                  "the mounted lift scene should prepare for search");
+          }
+          const int32_t result = prepared
+              ? voxelbench::simulate_quiescent_turn(&workspace, actual.data(), count, 5, 5, 0)
+              : voxelbench::simulate_turn(&workspace, actual.data(), count, 5, 5, 0);
+          if (reversed) std::reverse(actual.begin(), actual.begin() + 5);
+          Check(result == 0 && std::memcmp(actual.data(), expected.data(),
+                    actual.size() * sizeof(voxelbench::Voxel)) == 0,
+                "only direct support or a solid lift face can carry the cube");
         }
       }
     }
@@ -4328,6 +4894,105 @@ void TestHeldButtonsPreserveOrangeWallAnchors() {
   }
 }
 
+void TestCommandValidatesContinuationBeforeUse() {
+  static voxelbench::PhysicsWorkspace workspace{};
+  voxelbench::MotionState state{};
+  voxelbench::reset_workspace(&workspace);
+  voxelbench::reset_motion_state(&state);
+  voxelbench::Voxel scene[] = {
+      {0, 0, 1, Role("player"), -1}, {0, 0, 0, Role("floor"), -1},
+  };
+  Check(voxelbench::step_command_tick(&workspace, &state, scene,
+            voxelbench::kVoxelCapacity + 1, 1, 1, 0) == voxelbench::TickResult::kInvalid,
+        "reject oversize commands before scanning the input for cycle tracking");
+  state.player_index = 0;
+  state.voxel_count = 2;
+  state.direction = 4;
+  Check(voxelbench::step_tick(&workspace, &state, scene, 2, 1, 1, 0) ==
+            voxelbench::TickResult::kInvalid,
+        "a restored command must have a valid direction before indexing movement tables");
+}
+
+void TestResetDuringCycleDiscardsPendingRollback() {
+  static voxelbench::PhysicsWorkspace workspace{};
+  voxelbench::MotionState state{};
+  voxelbench::reset_workspace(&workspace);
+  voxelbench::reset_motion_state(&state);
+  voxelbench::Voxel scene[] = {
+      {1, 1, 1, Role("player"), -1},
+      {1, 0, 1, Role("puncher"), 2}, {6, 0, 1, Role("puncher"), 6},
+      {0, 0, 1, Role("solid"), -1}, {7, 0, 1, Role("solid"), -1},
+      {1, 1, 0, Role("floor"), -1}, {1, 0, 0, Role("floor"), -1},
+      {2, 0, 0, Role("floor"), -1}, {3, 0, 0, Role("floor"), -1},
+      {4, 0, 0, Role("floor"), -1}, {5, 0, 0, Role("floor"), -1},
+      {6, 0, 0, Role("floor"), -1},
+  };
+  for (int32_t i = 0; i < 40 && state.cycle_repeat_tick < 0; ++i) {
+    if (voxelbench::step_command_tick(&workspace, &state, scene, 12, 8, 2, 0) !=
+        voxelbench::TickResult::kMore) break;
+  }
+  Check(state.cycle_repeat_tick > 0, "opposed punchers must repeat before the reset");
+  // Reuse the WASM-style input buffer for a different room before consuming
+  // the next (rollback) frame of the abandoned command.
+  voxelbench::reset_motion_state(&state);
+  scene[0] = {3, 0, 1, Role("player"), -1};
+  scene[1].role = Role("solid");
+  scene[2].role = Role("solid");
+  Check(voxelbench::step_command_tick(&workspace, &state, scene, 12, 8, 2, 1) ==
+            voxelbench::TickResult::kComplete &&
+            state.tick == 1 && scene[0].x == 4 && scene[1].role == Role("solid"),
+        "a new command must never restore an abandoned command's baseline");
+}
+
+void TestOrangeJamIsLocalToCommand() {
+  static voxelbench::PhysicsWorkspace workspace{};
+  voxelbench::reset_workspace(&workspace);
+  voxelbench::MotionState paused{}, other{};
+  voxelbench::reset_motion_state(&paused);
+  voxelbench::reset_motion_state(&other);
+  voxelbench::Voxel free_wall[] = {
+      {0, 0, 1, Role("player"), -1}, {0, 0, 1, Role("orange-button"), 0},
+      {2, 0, 1, Role("orange-wall"), 1},
+      {0, 0, 0, Role("floor"), -1}, {1, 0, 0, Role("floor"), -1},
+      {2, 0, 0, Role("floor"), -1},
+  };
+  voxelbench::Voxel jammed[] = {
+      free_wall[0], free_wall[1], free_wall[2], free_wall[3], free_wall[4], free_wall[5],
+      {2, 0, 1, Role("pushable"), -1}, {2, 0, 2, Role("solid"), -1},
+  };
+  Check(voxelbench::step_tick(&workspace, &paused, free_wall, 6, 3, 1, 1) ==
+            voxelbench::TickResult::kMore && free_wall[2].generic_id == 1,
+        "pause just after leaving the orange button");
+  Check(voxelbench::simulate_command(&workspace, &other, jammed, 8, 3, 1, 1) == 0 &&
+            jammed[2].generic_id == 1, "a crate under a ceiling blocks a different wall");
+  Check(voxelbench::step_tick(&workspace, &paused, free_wall, 6, 3, 1, 1) ==
+            voxelbench::TickResult::kComplete && free_wall[2].generic_id == 0,
+        "resuming a command must not inherit blocked walls from the workspace");
+}
+
+void TestFirstReleaseKeepsUpperOrangeWallFixed() {
+  // The lower cell normalizes to a face under the pre-held button. The
+  // upper cell still starts fully extended and must not rise a second time.
+  for (const char* role : {"orange-wall", "orange-wall-slope-right"}) {
+    voxelbench::Voxel voxels[] = {
+        {1, 2, 1, Role("player"), -1},
+        {1, 2, 1, Role("orange-button"), 0},
+        {2, 2, 1, Role("orange-wall"), 0},
+        {2, 2, 2, Role(role), 0},
+        {2, 2, 3, Role("pushable"), -1},
+        {1, 2, 0, Role("floor"), -1},
+        {1, 1, 0, Role("floor"), -1},
+        {2, 2, 0, Role("floor"), -1},
+    };
+    Check(voxelbench::simulate_turn(voxels, 8, 4, 4, 0) == 0,
+          "the first release should complete");
+    Check(voxels[2].z == 1 && voxels[2].generic_id == 0 &&
+              voxels[3].z == 2 && voxels[3].generic_id == 0,
+          "the lower row must extend without shifting the upper anchor");
+    Check(voxels[4].z == 3, "a stationary row cannot lift its passenger");
+  }
+}
+
 void TestTallOrangeWallCarriesWideStackAcrossWorkspaceResume() {
   static voxelbench::PhysicsWorkspace workspace;
   static voxelbench::MotionState state;
@@ -4359,7 +5024,8 @@ void TestTallOrangeWallCarriesWideStackAcrossWorkspaceResume() {
               "resumed orange wall movement must remain valid");
         const int32_t frame_depth = voxels[5].generic_id;
         for (int32_t i = 5; i < 5 + height * 2; ++i) {
-          Check(voxels[i].generic_id == frame_depth && voxels[i].z == (i - 5) % height + 1,
+          const auto& wall = voxels[static_cast<size_t>(i)];
+          Check(wall.generic_id == frame_depth && wall.z == (i - 5) % height + 1,
                 "a tall wall must move all rows together without shifting its anchors");
         }
         Check(voxels[2].z == height + 1 - frame_depth && voxels[3].z == voxels[2].z &&
@@ -4395,7 +5061,7 @@ void TestOrangeWallChecksPlayerHeadroomAboveCarriedBody() {
     Check(voxels[0].x == 3 && voxels[0].z == (ceiling ? 3 : 4) &&
               voxels[2].z == (ceiling ? 2 : 3) && voxels[3].z == voxels[2].z,
           "the player's ceiling collision must hold the entire wall and carried body");
-    for (int32_t i = 4; i < 8; ++i) {
+    for (size_t i = 4; i < 8; ++i) {
       Check(voxels[i].generic_id == (ceiling ? 1 : 0),
             "a blocked wall must restore every row without a partial rise");
     }
@@ -4433,6 +5099,35 @@ void TestOrangeControlScopesRemainIndependent() {
           "even touching walls must listen only to buttons in their own scope");
     Check(voxels[28].z == 1 && voxels[29].z == 1 && voxels[30].z == 1,
           "independent controls must preserve raised wall anchors");
+  }
+}
+
+void TestOrangeFixturesRespectRoomSeams() {
+  const auto scoped = [](int32_t scope, int32_t value) {
+    return voxelbench::kOrangeScopedIdFlag |
+        (scope << voxelbench::kOrangeScopeShift) | value;
+  };
+  const int32_t grid = voxelbench::kPlayerRoomGridIdFlag |
+      (4 << voxelbench::kRoomGridDimensionBits) | 2;
+  for (const bool separate : {true, false}) {
+    // At x=2 the button faces east, so in a single room it would ride the
+    // wall immediately to its west. The same geometry across a seam cannot.
+    voxelbench::Voxel voxels[] = {
+        {0, 2, 1, Role("player"), separate ? grid : -1},
+        {0, 1, 1, Role("orange-button"), scoped(1, 0)},
+        {1, 1, 1, Role("orange-wall"), scoped(1, 0)},
+        {2, 1, 1, Role("orange-button"), scoped(separate ? 2 : 1, 4)},
+        {0, 2, 0, Role("floor"), -1},
+        {0, 1, 0, Role("floor"), -1},
+        {1, 1, 0, Role("floor"), -1},
+        {2, 1, 0, Role("floor"), -1},
+    };
+    Check(voxelbench::simulate_turn(voxels, 8, 4, 4, 0) == 0 &&
+              voxels[2].generic_id == scoped(1, 1),
+          "the wall should still lower in its own room");
+    Check(voxels[3].z == (separate ? 1 : 0) &&
+              voxels[3].generic_id == (separate ? scoped(2, 4) : scoped(1, 5)),
+          "only a local button may ride the wall and become hidden");
   }
 }
 
@@ -5354,6 +6049,7 @@ int main() {
   Run(TestWrappingPushMovesPlayerSupport, "TestWrappingPushMovesPlayerSupport");
   Run(TestPlayerGateRisesWhenPlayerApproaches, "TestPlayerGateRisesWhenPlayerApproaches");
   Run(TestPlayerGateBlockedByEveryPushableFamily, "TestPlayerGateBlockedByEveryPushableFamily");
+  Run(TestGateOccupancyOverridesOtherTriggers, "TestGateOccupancyOverridesOtherTriggers");
   Run(TestPlayerIceSlide, "TestPlayerIceSlide");
   Run(TestApproachingIceFromWallDoesNotStartSlidingEarly, "TestApproachingIceFromWallDoesNotStartSlidingEarly");
   Run(TestSlidingMomentumEntersRampSide, "TestSlidingMomentumEntersRampSide");
@@ -5367,7 +6063,11 @@ int main() {
   Run(TestBlockedClonePassengerFallsAfterSupportLeaves, "TestBlockedClonePassengerFallsAfterSupportLeaves");
   Run(TestRampPassengersStopWithGroundedCarrier, "TestRampPassengersStopWithGroundedCarrier");
   Run(TestBlockedCloneRampMomentumCompletes, "TestBlockedCloneRampMomentumCompletes");
+  Run(TestAutonomousSlidesRespectPlayerLanding, "Autonomous slides respect landings");
+  Run(TestClonePassengerCollisions, "Clone passenger collisions");
   Run(TestInterlockedPushDoesNotInventMomentum, "TestInterlockedPushDoesNotInventMomentum");
+  Run(TestDeferredSlopeCannotSuppressTheNextClone, "Deferred slope isolation");
+  Run(TestPlayerOnACarriedCrateKeepsCargoWhenBlocked, "Carried player cargo");
   Run(TestCarrierMomentumCannotLeakIntoNextScene, "TestCarrierMomentumCannotLeakIntoNextScene");
   Run(TestBlockedPassengersDoNotAnchorTheirCarrier, "TestBlockedPassengersDoNotAnchorTheirCarrier");
   Run(TestPushableIceSlide, "TestPushableIceSlide");
@@ -5404,6 +6104,14 @@ int main() {
   Run(TestPolycubeAbyssUsesLowestOtherWorldGeometry, "TestPolycubeAbyssUsesLowestOtherWorldGeometry");
   Run(TestPlayerAbyssUsesLowestOtherWorldGeometry, "TestPlayerAbyssUsesLowestOtherWorldGeometry");
   Run(TestFallingRiderDoesNotExtendItsCarriersAbyss, "TestFallingRiderDoesNotExtendItsCarriersAbyss");
+  Run(TestOverhangingStackFallsPastAbyssInBothOrders, "Overhanging stack falls past abyss in both orders");
+  Run(TestOpposedSlopeReflectionsCannotKeepReversing, "Opposed slope reflections");
+  Run(TestFallingCageDoesNotRestOnItsPassenger, "Falling cage with passenger");
+  Run(TestGroundedPassengerSupportsCargoDuringAnotherFall, "Grounded passenger under cargo");
+  Run(TestFallingBodiesSeparatedByAGap, "Falling bodies separated by a gap");
+  Run(TestInterlockedBoxFallsAwayFromGroundedBeam, "Interlocked box beneath beam");
+  Run(TestRisingGateCatchesPlayerAndCargo, "Rising gate catches player and cargo");
+  Run(TestDescendingPlayerAndCrateCannotShareARow, "Descending player catches falling crate");
   Run(TestObjectAboveDescendingPlayerFallsInSameTick, "TestObjectAboveDescendingPlayerFallsInSameTick");
   Run(TestExactSearchFindsShortestCommands, "TestExactSearchFindsShortestCommands");
   Run(TestFlatIceSearchKeepsExactCommandSemantics, "TestFlatIceSearchKeepsExactCommandSemantics");
@@ -5445,6 +6153,7 @@ int main() {
   Run(TestSideLiftDepartureTiming, "TestSideLiftDepartureTiming");
   Run(TestMountedLiftPushIgnoresRemoteRamp, "TestMountedLiftPushIgnoresRemoteRamp");
   Run(TestMountedLiftTransmitsItsCarriersPush, "TestMountedLiftTransmitsItsCarriersPush");
+  Run(TestMountedLiftCornerCarry, "TestMountedLiftCornerCarry");
   Run(TestCarriedFaceFixturesMayShareMovingBodyCells, "TestCarriedFaceFixturesMayShareMovingBodyCells");
   Run(TestLiftRidesWeightlessCarrierWithStatefulCollision, "TestLiftRidesWeightlessCarrierWithStatefulCollision");
   Run(TestBlockedPlayerLiftRefusesToRaise, "TestBlockedPlayerLiftRefusesToRaise");
@@ -5462,9 +6171,14 @@ int main() {
   Run(TestReleasedOrangeWallsStayAnchoredUnderCarriedBody, "TestReleasedOrangeWallsStayAnchoredUnderCarriedBody");
   Run(TestPushedBodiesCannotDragCompressedOrangeWallAnchors, "TestPushedBodiesCannotDragCompressedOrangeWallAnchors");
   Run(TestHeldButtonsPreserveOrangeWallAnchors, "TestHeldButtonsPreserveOrangeWallAnchors");
+  Run(TestCommandValidatesContinuationBeforeUse, "TestCommandValidatesContinuationBeforeUse");
+  Run(TestResetDuringCycleDiscardsPendingRollback, "TestResetDuringCycleDiscardsPendingRollback");
+  Run(TestOrangeJamIsLocalToCommand, "TestOrangeJamIsLocalToCommand");
+  Run(TestFirstReleaseKeepsUpperOrangeWallFixed, "TestFirstReleaseKeepsUpperOrangeWallFixed");
   Run(TestTallOrangeWallCarriesWideStackAcrossWorkspaceResume, "TestTallOrangeWallCarriesWideStackAcrossWorkspaceResume");
   Run(TestOrangeWallChecksPlayerHeadroomAboveCarriedBody, "TestOrangeWallChecksPlayerHeadroomAboveCarriedBody");
   Run(TestOrangeControlScopesRemainIndependent, "TestOrangeControlScopesRemainIndependent");
+  Run(TestOrangeFixturesRespectRoomSeams, "TestOrangeFixturesRespectRoomSeams");
   Run(TestOrangeWallsCountEveryPressedButton, "TestOrangeWallsCountEveryPressedButton");
   Run(TestFlattenedOrangeWallIsPassThroughOnFloor, "TestFlattenedOrangeWallIsPassThroughOnFloor");
   Run(TestFloatingOrangeWallLowersAsACube, "TestFloatingOrangeWallLowersAsACube");

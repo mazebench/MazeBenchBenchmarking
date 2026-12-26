@@ -205,8 +205,8 @@ async function buildReplay(text, name = "Pasted sequence") {
     if (job !== generation) return;
     movie = imported;
     time = 0;
-    $("movie-name").textContent = movie.name;
-    $("movie-name").title = movie.name;
+    $("movie-name").textContent = movie.legacyJumps?.length ? `Legacy · ${movie.name}` : movie.name;
+    $("movie-name").title = [movie.name, movie.notice].filter(Boolean).join("\n");
     $("seek").max = String(movie.duration);
     markers.setMovie(movie);
     for (const id of ["scene-info", "camera-tools", "transport", "open-import", "close-import", "replay-views"]) $(id).hidden = false;

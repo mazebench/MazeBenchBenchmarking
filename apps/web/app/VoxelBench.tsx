@@ -1287,6 +1287,7 @@ function TestSuiteWorkspace({
   blocks,
   folders,
   genericBlockIds,
+  initialFolderId,
   onAddFolder,
   onAddTest,
   onDeleteFolder,
@@ -1308,6 +1309,7 @@ function TestSuiteWorkspace({
   blocks: BlockDefinition[];
   folders: TestFolder[];
   genericBlockIds: ReadonlySet<string>;
+  initialFolderId: string | null;
   onAddFolder: (name: string, parentId?: string) => void;
   onAddTest: (folderId?: string, tagIds?: string[]) => void;
   onDeleteFolder: (folderId: string) => void;
@@ -1326,10 +1328,19 @@ function TestSuiteWorkspace({
   tests: TestCase[];
 }) {
   const activeTest = tests.find((test) => test.id === activeId);
-  const [requestedFolderId, setSelectedFolderId] = useState<string | null>(activeTest?.folderId ?? null);
+  const [requestedFolderId, setSelectedFolderId] = useState<string | null>(() =>
+    folders.find(folder => folder.id === initialFolderId)?.id ?? activeTest?.folderId ?? null);
   const [query, setQuery] = useState("");
   const [folderQuery, setFolderQuery] = useState("");
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set(activeTest ? [activeTest.folderId] : []));
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
+    const expanded = new Set<string>();
+    let id = requestedFolderId;
+    while (id && !expanded.has(id)) {
+      expanded.add(id);
+      id = folders.find(folder => folder.id === id)?.parentId ?? null;
+    }
+    return expanded;
+  });
   const visibleFolderIds = useMemo(() => matchingFolderIds(folders, folderQuery), [folders, folderQuery]);
   const toggleExpandedFolder = (id: string) => setExpandedFolders(current => {
     const next = new Set(current);
@@ -1741,6 +1752,7 @@ export default function VoxelBench() {
   const [projectLoaded, setProjectLoaded] = useState(false);
   const [saveConflict, setSaveConflict] = useState(false);
   const repoRevisionRef = useRef<string | null>(null);
+  const repoContentsRef = useRef<readonly unknown[]>([]);
   const repoSaveBlockedRef = useRef(false);
   const repoSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const projectCodecRef = useRef<ReturnType<typeof createProjectCodec> | null>(null);
@@ -1852,7 +1864,8 @@ export default function VoxelBench() {
         // the fallback for production previews and temporarily offline runs.
       }
 
-      const browserProject = localStorage.getItem(STORAGE_KEY);
+      let browserProject: string | null = null;
+      try { browserProject = localStorage.getItem(STORAGE_KEY); } catch { /* Browser storage is optional. */ }
       const candidates = [repoProject, browserProject].filter((value): value is string => Boolean(value));
       let restored = false;
 
@@ -1872,6 +1885,7 @@ export default function VoxelBench() {
           const restoredRoles = normalizeRoles(parsed.roles);
           const restoredBlocks = normalizeBlocks(parsed.blocks, restoredRoles);
           const restoredFolders = normalizeFolders(parsed.tags ?? parsed.folders);
+          const restoredSearches = normalizeSearchLevels(parsed.searches, restoredBlocks);
           const restoredTests = await normalizeTestsInBatches(
             parsed.tests,
             restoredFolders,
@@ -1881,6 +1895,9 @@ export default function VoxelBench() {
             legacyWorld,
           );
           if (cancelled) return;
+          if (saved === repoProject) {
+            repoContentsRef.current = [restoredRoles, restoredBlocks, restoredFolders, restoredSearches, restoredTests];
+          }
           setRoles(restoredRoles);
           setSelectedRoleId(restoredRoles.find((role) => role.id === "pushable")?.id ?? restoredRoles[0].id);
           setNewBlock((current) => ({
@@ -1892,8 +1909,11 @@ export default function VoxelBench() {
           setBlocks(restoredBlocks);
           setFolders(restoredFolders);
           setTests(restoredTests);
-          setSavedSearchLevels(normalizeSearchLevels(parsed.searches, restoredBlocks));
-          setActiveId(restoredTests[0].id);
+          setSavedSearchLevels(restoredSearches);
+          const linkedId = new URLSearchParams(window.location.search).get("test");
+          const linkedTest = linkedId && restoredTests.find((test) => test.id === linkedId);
+          setActiveId(linkedTest ? linkedTest.id : restoredTests[0].id);
+          if (linkedTest) setActiveWorkspace("tests");
           restored = true;
           break;
         } catch {
@@ -1902,6 +1922,12 @@ export default function VoxelBench() {
       }
 
       if (!cancelled) {
+        if (repoProject !== null && !repoContentsRef.current.length) {
+          // A malformed project must not be replaced with the default suite
+          // or a browser fallback merely by opening a shared test link.
+          repoSaveBlockedRef.current = true;
+          setSaveConflict(true);
+        }
         if (!restored && candidates.length) {
           setToast("Could not restore saved project data");
         }
@@ -1941,6 +1967,10 @@ export default function VoxelBench() {
       }
       repoSaveQueueRef.current = repoSaveQueueRef.current.catch(() => undefined).then(async () => {
         if (cancelled || repoSaveBlockedRef.current) return;
+        // Opening the lab and running tests are read-only. Compare the
+        // immutable project inputs inside the queue, after any prior save.
+        const inputs = [roles, blocks, folders, savedSearchLevels, tests];
+        if (inputs.every((value, index) => value === repoContentsRef.current[index])) return;
         const response = await fetch(LOCAL_PROJECT_ENDPOINT, {
           method: "PUT",
           headers: {
@@ -1954,7 +1984,10 @@ export default function VoxelBench() {
           setSaveConflict(true);
           return;
         }
-        if (response.ok) repoRevisionRef.current = response.headers.get("ETag");
+        if (response.ok) {
+          repoContentsRef.current = inputs;
+          repoRevisionRef.current = response.headers.get("ETag");
+        }
         if (!response.ok && response.status !== 404 && !cancelled) {
           setToast(browserBackupPreserved
             ? "Repo save failed · browser backup preserved"
@@ -3522,6 +3555,8 @@ export default function VoxelBench() {
 
   if (!activeTest) return null;
 
+  // A shared folder link can name a tag that only exists in the saved project.
+  const linkedFolderId = projectLoaded ? new URLSearchParams(window.location.search).get("folder") : null;
   return (
     <main className={`app-shell ${activeWorkspace === "tests" ? "maze-editor lab-editor" : ""}`}>
       {activeWorkspace === "tests" ? <header className="editor-topbar">
@@ -3590,6 +3625,8 @@ export default function VoxelBench() {
 
       {activeWorkspace === "suite" && (
         <TestSuiteWorkspace
+          key={linkedFolderId}
+          initialFolderId={linkedFolderId}
           activeId={activeId}
           blocks={blocks}
           folders={folders}

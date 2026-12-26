@@ -4,6 +4,7 @@ import {
   readEngineStateV1
 } from "../../engine/current/adapter.mjs";
 import { ConnectedWorldSessionV1 } from "../../play/current/connected-world-session.mjs";
+import { portalForRoom } from "../../play/current/room-portals.mjs";
 
 export const RANDOM_AGENT_START_POSITION_V1 = Object.freeze(["H", "I"]);
 export const RANDOM_AGENT_DIRECTIONS_V1 = Object.freeze(["up", "right", "down", "left"]);
@@ -264,7 +265,8 @@ export async function runRandomAgentV1(engine, sourceWorld, options = {}) {
         prepared.state.width,
         prepared.state.height,
         prepared.dynamicVoxelCount,
-        cachedPlayerIndex
+        cachedPlayerIndex,
+        portalForRoom(authoredRoom) ? 1 : 0
       ) !== 1) {
         throw new Error(`The random-agent accelerator could not import ${authoredRoom.fileName}.`);
       }
@@ -356,6 +358,7 @@ export async function runRandomAgentV1(engine, sourceWorld, options = {}) {
         edgeCacheHits,
         edgeKinds,
         teleports: engine.exports.random_agent_teleports?.() || 0,
+        portals: engine.exports.random_agent_portals(),
         currentRoom: room.position?.join("×") || room.fileName,
         elapsedMs
       }

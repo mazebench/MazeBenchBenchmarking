@@ -27,12 +27,40 @@ export const gameplayMarkerPath = 'engine/v1/benchmark-gameplay.json';
 export function gameplayMarker(runtimeHash) {
   return JSON.stringify({ benchmark_runtime_sha256: runtimeHash }) + '\n';
 }
+// A release is a private copy. The v1 paths are part of its integrity and
+// replay protocol, so install the live engine there without changing any
+// historical checkout bytes. Use the same inventory for version previews.
+function installedPaths(source) {
+  return source.replaceAll('engine/current/', 'engine/v1/')
+    .replaceAll('play/current/', 'play/v1/')
+    .replaceAll('render-ascii/v2/', 'render-ascii/v1/')
+    .replaceAll('renderAsciiFrameV2', 'renderAsciiFrameV1');
+}
+export function currentPhysicsAssets(root) {
+  const read = name => readFileSync(path.join(root, name));
+  const wasm = read('engine/current/voxel_physics.wasm');
+  const info = read('engine/current/build-info.json');
+  if (digest(wasm) !== JSON.parse(info).wasm.sha256) throw new Error('Engine build is in progress');
+  const assets = {
+    'engine/v1/voxel_physics.wasm': wasm,
+    'engine/v1/upstream.json': info,
+    'engine/v1/upstream.mjs': read('engine/current/build-info.mjs'),
+    'engine/v1/engine.mjs': read('engine/current/engine.mjs').toString().replace('./build-info.mjs', './upstream.mjs'),
+    'engine/v1/adapter.mjs': read('engine/current/adapter.mjs')
+  };
+  for (const name of ['connected-world-session', 'presentation-identity', 'room-portals']) {
+    assets[`play/v1/${name}.mjs`] = installedPaths(read(`play/current/${name}.mjs`).toString());
+  }
+  return assets;
+}
 export function mainWorldReleaseAssets(root) {
   const runtime = readFileSync(path.join(root, gameplaySource));
   return {
+    ...currentPhysicsAssets(root),
     ...canonicalAsciiAssets(root),
     'engine/v1/ascii-v2.json': asciiReleaseMarker(root),
-    'benchmarking/v1/runtime.mjs': runtime,
+    'benchmarking/v1/runtime.mjs': installedPaths(runtime.toString()),
+    [gameplaySource]: installedPaths(runtime.toString()),
     [gameplayMarkerPath]: gameplayMarker(digest(runtime))
   };
 }
@@ -66,7 +94,8 @@ export async function buildRuntimeRelease(root, { installRoot = releaseHome, reg
   const original = await currentRuntimeHashes(root);
   const adapter = protocolAssets(root, mode);
   const assets = { ...mainWorldReleaseAssets(root), ...adapter };
-  const signed = Object.entries(assets).filter(([file]) => file in original || file.startsWith('benchmarking/v1/') || file.startsWith('engine/v1/'));
+  assets['benchmarking/v1/runtime.mjs'] = installedPaths(assets['benchmarking/v1/runtime.mjs']);
+  const signed = Object.entries(assets).filter(([file]) => file in original || /^(benchmarking|engine|play)\/v1\//.test(file));
   const hashes = { ...original, ...Object.fromEntries(signed.map(([name, bytes]) => [name, digest(bytes)])) };
   // Harness changes get a new immutable installation, even when engine/world
   // version labels stay the same.
@@ -79,6 +108,7 @@ export async function buildRuntimeRelease(root, { installRoot = releaseHome, reg
     }
   }
   await scan('benchmarking');
+  extra['render/portal-spiral.mjs'] = digest(await readFile(path.join(root, 'render/portal-spiral.mjs')));
   for (const [file, bytes] of Object.entries(adapter)) extra[file] = digest(bytes);
   const key = inventoryHash({ ...hashes, ...Object.fromEntries(Object.entries(extra).map(([file, hash]) => [`source:${file}`, hash])) });
   const releaseRoot = path.join(installRoot, key);

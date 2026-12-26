@@ -140,6 +140,11 @@ stacks above a hovering lift. An unrelated walk adds no settling tick. A lift
 mounted on a moving body still translates and falls with its carrier; moving
 a hovering lift arms normal support-loss gravity. Prepared search successors
 use the same distinction as animated play.
+Only a raised side lift can transmit a horizontal carry from a body underneath
+that lift to its box. In M×A a platform can slide underneath
+the small cube's folded side lift while the cube stays on its ledge. A cube
+resting directly on that platform travels with it, including its fixtures.
+
 Player and clone contacts never mount a lift onto the actor: walking out from
 under a lift stack leaves its anchors in place, allowing a destination lift
 to actuate independently on its following tick.

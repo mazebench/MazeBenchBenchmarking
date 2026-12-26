@@ -190,6 +190,7 @@ export function glyphForObject(object, definition, yaw = 0, catalog = null) {
     case "wall-slope": return BLACK_ICE_SLOPE_DIRECTION_GLYPHS[screenDirection];
     case "orange-slope": return ORANGE_ICE_SLOPE_DIRECTION_GLYPHS[screenDirection];
     case "player": return ACTOR_GLYPHS.player;
+    case "portal": return glyphPair("◎", " ");
     case "gem": return ACTOR_GLYPHS.gem;
     case "gate": {
       const gate = TERRAIN_GLYPHS.player_gate;
@@ -223,6 +224,7 @@ export function glyphForObject(object, definition, yaw = 0, catalog = null) {
 }
 
 function observationColor(object, definition) {
+  if (object.blockId === "portal") return "#b795ff";
   if (object.blockId === "orange-button") return ORANGE_BUTTON_COLOR;
   if (["floor", "exit", "floating-floor"].includes(object.blockId)) return "#d6bd94";
   if (["ice-floor", "ice-block", "ice-slope"].includes(object.blockId)) return "#a9d6f4";
@@ -254,6 +256,7 @@ function isLoweredLift(object) {
 }
 
 function faceFixtureKind(object) {
+  if (object.blockId === "portal") return "portal";
   if (object.blockId === "orange-button") return "button";
   if (isLoweredLift(object)) return "lift";
   if (object.blockId === "gate" && !mechanismIsRaised(object)) return "gate";
@@ -347,7 +350,13 @@ function retractedOrangeWallIsBuried(entry, entries) {
 }
 
 function renderableObjects(room, definitions) {
-  let entries = (room.objects || []).map((object, index) => ({
+  // The spiral is a marking on the authored surface. Keep it separate from
+  // physics and let the normal face visibility rules cover it with actors.
+  const objects = room.objects || [];
+  const projected = room.portal
+    ? [...objects, { ...room.portal, blockId: "portal", orientation: "top" }]
+    : objects;
+  let entries = projected.map((object, index) => ({
     definition: definitions.get(object.blockId),
     index,
     object,
@@ -532,7 +541,7 @@ function fixtureFacePixel(record, yaw, side = false) {
 
 function drawTopFixture(canvas, left, top, rows, record, yaw, canDraw = null) {
   const pixel = fixtureFacePixel(record, yaw);
-  if (record.fixture !== "button") {
+  if (record.fixture !== "button" && record.fixture !== "portal") {
     drawRect(canvas, left, top, ASCII_TILE_SIZE, rows, pixel, false, canDraw);
     return;
   }

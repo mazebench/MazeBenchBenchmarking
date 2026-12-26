@@ -1,0 +1,174 @@
+:root {
+  color-scheme: dark;
+  font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --ink: #f2f2f6; --muted: #aaaaba; --line: #30303a; --panel: #18191f;
+  --purple: #c1b1ff; --green: #86e7c1; --gold: #f8c778;
+  color: var(--ink); background: #0f1015;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column }
+button, select, input { font: inherit; color: inherit; accent-color: var(--purple); min-width: 0 }
+button, select, input:not([type=range]) {
+  background: #23242c; border: 1px solid #363742; border-radius: 8px;
+  padding: 6px 10px; min-height: 32px;
+}
+button, select, input[type=range] { cursor: pointer }
+button { white-space: nowrap; font-weight: 520 }
+button:hover:not(:disabled), select:hover { background: #32333e; border-color: #595a6b }
+button:disabled, select:disabled, input:disabled { opacity: .44; cursor: default }
+:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px }
+button.primary { background: var(--purple); color: #191528; border-color: transparent; font-weight: 650 }
+button.primary:hover:not(:disabled) { background: #d3c8ff }
+#flag[aria-pressed=true], .locked { color: var(--gold) }
+h1, h2, p { margin: 0 }
+h1 { font-size: 18px; letter-spacing: -.4px; margin-right: 12px }
+h2 { font-size: 26px; letter-spacing: -.8px; min-width: 62px; text-align: center }
+.top, .section, .notes, .progress, .run-heading { display: flex; align-items: center; gap: 9px }
+.top { height: 60px; padding: 0 20px; background: #15161c; border-bottom: 1px solid var(--line) }
+.top svg { color: var(--purple) }
+.top h1 .preview { display: block; color: var(--gold); font-size: 12px; letter-spacing: 0; white-space: nowrap }
+#version { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums }
+.push { margin-left: auto }
+.progress, .hint, .context, .notes, .facts, #total, .action { color: var(--muted); font-size: 12px }
+progress { width: 95px; height: 5px }
+#info { background: transparent; border: none; color: var(--muted); font-size: 12px }
+#loading { margin: auto; padding: 36px; text-align: center; color: var(--muted) }
+main { display: grid; grid-template-columns: 226px minmax(0, 1fr); flex: 1 }
+aside { display: flex; flex-direction: column; background: #15161c; border-right: 1px solid var(--line); min-width: 0 }
+.filters { display: grid; gap: 9px; padding: 12px; border-bottom: 1px solid var(--line) }
+.filters select, .filters input { width: 100%; font-size: 13px }
+.filters #order { font-size: 12px; color: var(--muted); background: none; border: none; width: 110px; padding: 0 }
+.filters input { background: #0e1015; padding: 8px 10px }
+.filters .hide-reviewed { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px }
+.hide-reviewed input { padding: 0; width: auto; min-height: 0; margin: 0 }
+#rooms .extra.different { color: var(--gold) }
+#rooms { flex: 1; min-height: 0; height: 0; contain: size; overflow-y: auto; padding: 7px; scrollbar-width: thin }
+#rooms button { display: flex; text-align: left; width: 100%; gap: 7px; align-items: center; padding: 9px; border: 0; background: transparent }
+#rooms button:hover { background: #24262d }
+#rooms [aria-current=page], #rooms [aria-current=page]:hover { background: #352f4b; color: #e5deff }
+#rooms .state { color: #797b90; width: 14px; text-align: center }
+#rooms .flagged { color: var(--gold) }
+#guide, #paths, #cuts { color: var(--purple); white-space: nowrap; text-decoration: none; font-size: 13px }
+#guide:hover, #paths:hover, #cuts:hover { text-decoration: underline }
+#check-saved { color: var(--green) }
+#same-path { color: var(--purple); white-space: nowrap }
+#saved-room { width: min(540px, 94vw) }
+#saved-room:has(.saved-results > :nth-child(2)) { width: min(920px, 94vw) }
+.saved-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 24px }
+.saved-results h3 { margin: 18px 0 0; font-size: 14px; color: var(--purple) }
+#saved-outcome section { padding: 14px 0; border-bottom: 1px solid var(--line) }
+#saved-outcome section p { margin: 5px 0 0 }
+#saved-outcome .ok { color: var(--green) }
+#saved-outcome .warn { color: var(--gold) }
+#saved-outcome button { margin-top: 10px }
+#saved-outcome .muted { font-size: 12px; color: var(--muted) }
+#rooms .checked, .gain { color: var(--green) }
+#rooms .extra { font-size: 11px; font-weight: 500; color: var(--muted); margin-left: auto }
+#rooms .extra.gain { color: var(--green) }
+#rooms .gem { color: var(--purple); font-size: 11px }
+.hint { padding: 12px 15px; font-size: 11px; border-top: 1px solid var(--line) }
+.detail { display: flex; flex-direction: column; padding: 14px 18px; gap: 10px; min-width: 0 }
+.room-heading button:not(.primary):not(#flag) { font-size: 21px; line-height: 20px }
+#goal { max-width: 36%; margin-left: 5px }
+#scores { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 9px }
+#scores > * { border-radius: 10px; border: 1px solid var(--line); text-align: left; padding: 9px 13px; background: var(--panel); min-width: 0 }
+#scores button:hover { border-color: #636572 }
+#scores [aria-pressed=true] { background: #28233a; border-color: #9a83f3 }
+#scores small, #scores strong { display: block }
+#scores small { font-size: 12px; color: #c3c3cf; font-weight: 530; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+#scores strong { margin-top: 2px; font-size: 20px; letter-spacing: -.4px; line-height: 1.28 }
+#scores span { font-size: 12px; font-weight: 460; letter-spacing: 0; color: var(--muted); margin-left: 5px }
+#scores span.gain { color: var(--green) }
+#scores span.changed { color: var(--gold) }
+.context { min-height: 17px; flex-wrap: wrap; padding: 0 2px }
+#match { color: #d1d1dc }
+.boards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex: 1; min-width: 0 }
+article { display: flex; flex-direction: column; border-radius: 13px; border: 1px solid var(--line); overflow: hidden; background: var(--panel); min-width: 0 }
+.run-heading { padding: 8px 12px; min-height: 46px; background: #1d1e26 }
+.run-heading strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#right .name { color: var(--purple) }
+.route-nav { display: flex; gap: 4px; margin-left: auto; min-width: 0; max-width: 73% }
+.route-nav button { font-size: 18px; padding: 0 7px; min-height: 28px; line-height: 1 }
+.visits { flex: 1; font-size: 12px; padding: 4px 6px; min-height: 28px }
+.stage { min-height: 292px; flex: 1; position: relative; background: #0a0b0f; overflow: hidden }
+.stage canvas, .load { position: absolute; inset: 0; width: 100%; height: 100% }
+canvas { touch-action: none; cursor: grab; display: block }
+canvas:active { cursor: grabbing }
+.load { display: grid; padding: 18px; place-items: center; z-index: 2; text-align: center; color: #bfbed2; background: #0f1016 }
+.transport { padding: 8px 12px; display: grid; gap: 5px; font-variant-numeric: tabular-nums }
+.transport button { min-height: 27px; min-width: 29px; padding: 4px 7px; font-size: 12px }
+.transport .single { font-size: 11px }
+.seek { min-width: 30px; flex: 1; margin: 0; height: 19px }
+.step { font-size: 12px; text-align: right; min-width: 50px }
+.action { font-size: 13px; font-weight: bold; color: var(--purple); width: 15px; text-align: center }
+.facts input.command { width: 74px; min-height: 24px; padding: 2px 4px; font-size: 12px; border-radius: 5px }
+.outcome { text-align: right }
+.marks { display: flex; align-items: center; gap: 5px; min-height: 26px; overflow-x: auto; scrollbar-width: thin }
+.marks button { flex: none; color: #cec0ff; background: #302b43; border: none; border-radius: 5px; font-size: 11px }
+.marks:empty { display: none }
+.controls { padding-top: 1px; flex-wrap: wrap }
+.controls button, .controls select { font-size: 13px; min-height: 35px }
+#play { width: 104px }
+.notes { font-size: 13px }
+#note { flex: 1; background: #191a21 }
+#saved { font-size: 11px }
+dialog { width: min(550px, 94vw); border-radius: 16px; padding: 22px; border: 1px solid #515063; background: var(--panel); color: var(--ink) }
+dialog h2 { text-align: left; font-size: 20px }
+dialog form { float: right }
+dialog p, #runs { margin-top: 14px; color: #c2c3d1; line-height: 1.5; font-size: 13px }
+#runs strong { color: var(--ink) }
+#hashes { overflow-wrap: anywhere; color: var(--muted); font: 11px/1.6 monospace }
+dialog::backdrop { background: #040409ac }
+@media(min-width: 1100px) and (min-height: 880px) {
+  .detail { padding: 20px 24px; gap: 14px }
+  main { grid-template-columns: 248px minmax(0,1fr) }
+}
+@media(max-width: 1060px) {
+  #version { display: none }
+  main { grid-template-columns: 184px minmax(0,1fr) }
+  .filters .section { gap: 4px }
+  #scores span { font-size: 11px }
+  .detail { padding: 12px }
+  .progress progress, #instructions, .top #info { display: none }
+  #rooms .extra:not(.gain, .different) { display: none }
+  .route-nav { max-width: 66% }
+  .run-heading { flex-wrap: wrap }
+  .controls { gap: 6px }
+}
+@media(max-width: 850px) {
+  .top { padding: 10px; height: auto; flex-wrap: wrap }
+  main { display: block }
+  .filters { grid-template-columns: 1fr 1fr 1fr; padding: 7px }
+  .filters #order { width: min(105px, 55%) }
+  #rooms { display: flex; height: 50px; flex: none; padding: 5px; gap: 3px; overflow-x: auto }
+  #rooms button { width: auto; flex: none; padding: 6px }
+  .hint, #info { display: none }
+  .detail { padding: 9px }
+  .boards { gap: 8px }
+  .stage { min-height: 350px }
+  .facts { flex-wrap: wrap }
+  .run-heading strong { font-size: 13px }
+  .route-nav { width: 100%; max-width: none }
+  #scores > * { padding: 8px }
+  #scores span { display: block; margin: 0 }
+  .room-heading { flex-wrap: wrap }
+}
+@media(max-width: 640px) {
+  .boards { grid-template-columns: minmax(0, 1fr) }
+  #scores { grid-template-columns: 1fr 1fr; grid-auto-flow: row }
+  #scores span { display: inline; margin-left: 6px }
+  #scores strong { font-size: 17px }
+  #goal { max-width: 50%; flex: 1 }
+  #flag { margin-left: 0 }
+  .filters { grid-template-columns: 1fr 1.2fr }
+  .filters .section, .progress { display: none }
+  .top h1 { font-size: 16px; margin-right: auto }
+  .run-heading { flex-wrap: nowrap }
+  .route-nav { max-width: 65%; width: auto }
+  .stage { min-height: 330px }
+}
+#check { flex-wrap: wrap; color: var(--green); font-size: 12px; padding: 6px 9px; border-radius: 8px; background: #192825 }
+#check.miss { color: var(--gold); background: #302720 }
+#check button { padding: 4px 8px; font-size: 12px; min-height: 26px; background: #17181fab }
+#rooms .flagged { color: var(--gold) }

@@ -3,3 +3,16 @@
 @import url("../../ui/editor-shell.css");
 
 html, body { height: 100%; margin: 0; overflow: hidden; }
+.portal-summary, .portal-actions, .portal-progress { display: flex; align-items: center; gap: 10px; }
+.portal-summary svg { width: 32px; fill: #652dc4; stroke: #e3cdff; stroke-width: 1.5; }
+.portal-summary path { stroke: #fff8e8; fill: none; stroke-width: 2.5; stroke-linecap: round; }
+.portal-summary div { flex: 1; font-size: 14px; }
+.portal-summary output { display: block; color: #c9aaff; font-size: 12px; font-variant-numeric: tabular-nums; margin-top: 3px; }
+.portal-summary output.is-error { color: #ffad9e; }
+.portal-panel button { padding: 8px 12px; font-size: 13px; font-weight: 500; }
+.portal-panel button[aria-pressed="true"], #portal-approve { background: #6d40be; }
+#portal-approve { flex: 1; }
+#portal-help { margin-top: 12px; color: #c7c6ce; }
+.portal-progress { margin-top: 12px; font-size: 12px; color: #c9aaff; }
+.portal-progress progress { accent-color: #b28bfa; flex: 1; width: 0; height: 6px; }
+.room-grid button.portal-approved:not(.is-current) { background: #8a68c7; }

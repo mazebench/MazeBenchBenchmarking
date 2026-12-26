@@ -8,7 +8,7 @@ const role = name => {
   new Uint8Array(engine.memory.buffer, engine.role_buffer(), bytes.length).set(bytes);
   return engine.role_code(bytes.length);
 };
-const codes = Object.fromEntries(['player', 'floor', 'solid', 'goal', 'pushable', 'weightless-pushable', 'clone', 'player-gate', 'player-lift', 'floating-floor', 'puncher', 'ice', 'ice-slope-up'].map(name => [name, role(name)]));
+const codes = Object.fromEntries(['player', 'floor', 'solid', 'goal', 'pushable', 'weightless-pushable', 'clone', 'player-gate', 'player-lift', 'floating-floor', 'puncher', 'ice', 'ice-slope-up', 'orange-wall', 'orange-button'].map(name => [name, role(name)]));
 const write = scene => {
   const buffer = new Int32Array(engine.memory.buffer, engine.voxel_buffer(), scene.length * 5);
   scene.forEach((voxel, i) => buffer.set(voxel, i * 5));
@@ -44,7 +44,33 @@ function sceneFor(kind) {
   const scene = [[1, 3, 1, codes.player, -1], [1, 0, 1, codes.goal, -1]];
   for (let x = 0; x < 4; ++x) for (let y = 0; y < 4; ++y) scene.push([x, y, 0,
     kind === 'ice' && x === 1 && y > 0 && y < 3 ? codes.ice : codes.floor, -1]);
-  if (kind === 'raised-gate') scene.push([1, 2, 1, codes['player-gate'], 1]);
+  if (kind === 'wide-player') {
+    // The right member reaches the gem after three walks, whichever member
+    // the search happened to select as its player anchor.
+    scene[1][0] = 2;
+    scene.push([2, 3, 1, codes.player, -1]);
+  } else if (kind === 'jammed-wall' || kind === 'many-walls') {
+    // Leaving a corner button raises the gem platform before the player
+    // can reach it. A disconnected wall under a trapped crate stays down.
+    scene[0][0] = 0;
+    scene[1] = [1, 2, 2, codes.goal, -1];
+    scene.push([0, 3, 1, codes['orange-button'], 0],
+      [3, 2, 1, codes['orange-wall'], 1],
+      [3, 2, 1, codes.pushable, -1], [3, 2, 2, codes.solid, -1]);
+    if (kind === 'many-walls') {
+      // Push the platform's depth beyond the first packed state word.
+      for (let i = 0; i < 16; i++) scene.push([i % 4, i >> 2, 9, codes['orange-wall'], 1]);
+    }
+    scene.push([1, 2, 1, codes['orange-wall'], 1]);
+  } else if (kind === 'gate-rider') {
+    // CxF and CxG have players walking across boxes on lowered plates. The
+    // empty gate ahead rises and becomes the only path to the elevated gem.
+    scene[0][2] = 2;
+    scene[1] = [1, 1, 2, codes.goal, -1];
+    scene.push([1, 3, 1, codes.solid, -1],
+      [1, 2, 1, codes['weightless-pushable'], 17],
+      [1, 2, 1, codes['player-gate'], 0], [1, 1, 1, codes['player-gate'], 0]);
+  } else if (kind === 'raised-gate') scene.push([1, 2, 1, codes['player-gate'], 1]);
   else if (kind === 'far-gate') scene.push([1, 1, 1, codes['player-gate'], 0]);
   else if (kind === 'two-gates') scene.push([1, 2, 1, codes['player-gate'], 0], [2, 1, 1, codes['player-gate'], 1]);
   else if (kind === 'gate-box' || kind === 'gate-floating-floor') scene.push([1, 2, 1, codes['player-gate'], 0], [1, 2, 1, codes[kind === 'gate-box' ? 'pushable' : 'floating-floor'], -1]);
@@ -62,13 +88,20 @@ function rotated(scene, turns) {
     return v;
   });
 }
-for (const kind of ['walk', 'blocked', 'ice', 'pushable', 'polycube', 'clone', 'player-gate', 'player-lift', 'floating-floor', 'puncher', 'raised-gate', 'far-gate', 'two-gates', 'gate-box', 'gate-floating-floor']) {
+for (const kind of ['walk', 'blocked', 'ice', 'pushable', 'polycube', 'clone', 'player-gate', 'player-lift', 'floating-floor', 'puncher', 'raised-gate', 'far-gate', 'two-gates', 'gate-box', 'gate-floating-floor', 'gate-rider', 'wide-player', 'jammed-wall', 'many-walls']) {
   test(`exact search matches exhaustive full-physics BFS: ${kind}`, () => {
     const start = sceneFor(kind);
     const expected = shortestByFullPhysics(start);
+    if (kind === 'gate-rider') assert.equal(expected, 2);
+    if (kind === 'wide-player') assert.equal(expected, 3);
+    if (kind === 'jammed-wall' || kind === 'many-walls') assert.equal(expected, null);
     for (let rotation = 0; rotation < 4; ++rotation) for (const reverse of [false, true]) {
       let input = rotated(start, rotation);
       if (reverse) input.reverse();
+      if (kind === 'gate-rider') {
+        const gates = command(input, rotation).filter(v => v[3] === codes['player-gate']);
+        assert.deepEqual(gates.map(v => v[4]), reverse ? [1, 0] : [0, 1]);
+      }
       write(input);
       const status = engine.search_solve(input.length, 4, 4, 20000);
       const context = `${kind}, ${rotation * 90}°, reverse=${reverse}`;

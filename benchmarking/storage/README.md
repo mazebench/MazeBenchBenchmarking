@@ -1,15 +1,14 @@
 # Incremental benchmark checkpoints
 
 New MazeBench ASCII, vision, Ice Maze and Slotski launches use `incremental-v1`.
-Legacy runs remain readable; changing a frozen existing run requires the
+Legacy runs remain readable. Changing a frozen existing run requires the
 operator migration in `scripts/migrate-incremental-storage.mjs` and an exact
 before/after source-hash plan.
 
-A journal generation contains an immutable full baseline and a JSONL stream of
-small, authenticated state/summary changes. Undo snapshots and action records
-are saved once. Records form an HMAC chain. A signed `checkpoint.json` identifies
-the committed byte prefix and carries the current compact summary and display.
-The writer syncs new immutable frames and the journal before atomically
+A journal generation contains an immutable baseline and a JSONL stream of
+authenticated changes. Records form an HMAC chain. A signed `checkpoint.json`
+identifies the committed byte prefix and carries the current compact summary
+and display. The writer syncs the journal and any new artifacts before atomically
 publishing the checkpoint. An interrupted, uncommitted suffix is ignored and
 truncated by the next writer. Old committed bytes are never edited.
 
@@ -20,27 +19,84 @@ re-sign marker files using old one-off repair scripts. Historical operator
 scripts need adaptation to the journal format before use on migrated runs.
 Backups retain the complete original legacy checkpoint for recovery.
 
-Each ordinary move validates the signed head and append boundary; immutable
-baseline hashes are cached against file identity/size/timestamps. Reopening the
-runtime authenticates and reconstructs the full committed history. A changed
-log with an unchanged head is revalidated. Historical animation reads retain
-per-frame/index authentication. This does not grant agents new capabilities.
+Each ordinary move validates the signed head and append boundary. Immutable
+baseline hashes are cached against file identity, size and timestamps.
+Reopening the runtime authenticates and reconstructs the full committed
+history. A changed log with an unchanged head is revalidated. Older saved
+animations retain their per-frame and index authentication.
 
 The in-memory runtime owns one writer. A writer whose expected head differs
 from the signed on-disk head fails and must reopen. Concurrent *agent* writers
 are never supported; the supervisor remains responsible for one active agent
 per run. The stale-writer check is an additional guard, not a distributed lock.
 
-The save path preserves the engine's append/pop semantics. A non-advancing
-operator save uses full deltas and is bounded by a 32 MB record limit; bulk
-rewrites require a new baseline generation through an audited operator tool.
-Frame rendering cost still depends on physics/animation complexity.
+State-delta journals retain their append/pop behavior and support
+non-advancing operator saves. The record limit is 32 MiB. Bulk rewrites
+require a new baseline generation through an audited operator tool.
 
 The run API accepts a `history_cursor`; subsequent responses include only new
 actions, positions and novelty flags. Epoch changes or shortened histories
 force a full response. Event-feed reads scan backwards with an 8 MB bound.
-MCP observations list the most recent 100 moves and `move_history/index.json`,
-which links pages of older records.
+Older MCP observations list the most recent 100 moves and a paged history
+index. The v1.2 agent can request only the latest submission and its frames.
+The operator retains access to the full history.
+
+## New Main World runs
+
+Starting with the first accepted action, the signed head carries
+`encoding: "actions-v1"`. Each row records one normalized command. The first
+row of a submission also records the exact input, even if a later command
+fails or the process stops. This keeps the last submission available to
+`maze_observe` after a restart. A redundant save checks the head and leaves
+the history unchanged. The signed inventory pins the engine and level files.
+
+Each row includes the outcome, timing, camera, state and novelty hashes,
+traversed cells and changes to the board, reset state and durable progress.
+These let a run resume, undo and seek without simulating all earlier moves.
+Large object edits and changed layouts use compressed data. The runtime
+retains one animation in memory and reconstructs others using the pinned
+engine, room revision and prior state. It checks the resulting state hash,
+camera and frame count. There are no per-action PNGs, frame lists, duplicate
+summaries or full undo stacks on disk.
+
+When the replay viewer opens a long run, it authenticates the action
+stream, builds an in-memory index and requests 128 moves at a time. This
+works for both ASCII and Vision. A late seek can start inside the history
+even if its first move is an undo that crosses a room boundary.
+
+In one 10,000-action offline test the signed journal was 5.86 MB. Encoding
+an existing 179,510-action history in memory projected 137 MB for the
+journal, down from 2.09 GB. Actual sizes vary by run. Provider
+conversations, usage logs and workspace files have independent costs.
+Existing installations and their run directories remain unchanged.
+
+## Actions JSON
+
+Choose **Download replay → Actions JSON** in a versioned Main World run.
+The read-only playback route is
+`GET /api/benchmark/playback/runs/<run-id>/actions`. It checks the signed
+installation and committed history before exporting. The JSON includes
+the exact release identifier, engine, world and runtime hashes, protocol,
+starting room and camera, normalized commands in execution order, final
+room and score. A digest covers the version identifiers, starting
+conditions and every command and resulting state hash.
+It omits rejected inputs, unexecuted suffixes, provider logs and private
+paths. A 179,510-action example produced a 1.33 MB download.
+
+Verify the file locally using the original installed release. This requires
+no inference or provider connection. The verifier simulates every move and
+can take several minutes for large runs.
+
+```sh
+node scripts/replay-benchmark-actions.mjs /path/to/run-actions.json
+```
+
+For a historical run with signed room revisions or recorded engine repairs,
+supply its original run directory as the second argument. Verification
+fails if the installation, revisions or replay result differ. The verifier
+never substitutes the current authored world. An export is an unsigned
+replay input. Preserve the full signed run and its original installation
+for resuming, auditing, rendering old observations or proving provenance.
 
 ## Long Codex ASCII runs
 

@@ -51,13 +51,14 @@ constexpr uint8_t kMechanismObject = 2;
 constexpr uint8_t kCloneObject = 3;
 constexpr uint8_t kPlayerObject = 4;
 // Internal continuation bits share the existing per-voxel gravity byte. Bit 0
-// remains the gravity flag; lift entry survives workspace rebuilds without
-// changing the public MotionState layout or the WebAssembly ABI.
+// remains the gravity flag. Lift entry and wall jams survive workspace
+// rebuilds without changing the public MotionState layout or WebAssembly ABI.
 constexpr uint8_t kActorLiftEntryPending = 0x80;
 constexpr uint8_t kActorLiftSelected = 0x40;
 constexpr uint8_t kVacatedLiftRetryPending = 0x20;
-constexpr uint8_t kLiftContinuationMask =
-    kActorLiftEntryPending | kVacatedLiftRetryPending;
+constexpr uint8_t kOrangeWallBlocked = 0x10;
+constexpr uint8_t kMechanismContinuationMask =
+    kActorLiftEntryPending | kVacatedLiftRetryPending | kOrangeWallBlocked;
 
 bool IsOrangeWallSlopeRole(uint32_t role) {
   return role == kOrangeWallSlopeUpRole || role == kOrangeWallSlopeRightRole ||
@@ -109,6 +110,11 @@ bool PlayerLiftIsRaised(const Voxel& voxel) {
 
 bool IsLoweredPlayerLift(const Voxel& voxel) {
   return voxel.role == kPlayerLiftRole && !PlayerLiftIsRaised(voxel);
+}
+
+bool IsFoldedSideLift(const Voxel& voxel) {
+  return IsLoweredPlayerLift(voxel) &&
+      voxel.generic_id >= 2 && voxel.generic_id <= 8;
 }
 
 bool IsLoweredPlayerGate(const Voxel& voxel) {
@@ -221,25 +227,6 @@ int32_t OrangeWallPhysicalZ(
       voxels, count, wall_index, OrangeWallDepth(voxels[wall_index]));
 }
 
-// Every Orange Wall record represents exactly one voxel of the raised
-// polycube. Compression may turn it into a face or hidden volume, but never
-// creates inferred collision cells between authored voxels.
-bool OrangeWallOccupiesZ(
-    Voxel* voxels,
-    int32_t count,
-    int32_t wall_index,
-    int32_t z) {
-  if (!IsOrangeWallRole(voxels[wall_index].role) ||
-      OrangeWallIsFlatForDepth(
-          voxels, count, wall_index, OrangeWallDepth(voxels[wall_index])) ||
-      OrangeWallIsHiddenForDepth(
-          voxels, count, wall_index, OrangeWallDepth(voxels[wall_index]))) {
-    return false;
-  }
-  const int32_t top = OrangeWallPhysicalZ(voxels, count, wall_index);
-  return z == top;
-}
-
 int32_t OrangeWallSurfaceZForDepth(
     Voxel* voxels,
     int32_t count,
@@ -321,9 +308,7 @@ struct WorkspaceData {
   uint8_t pending_fall[kVoxelCapacity];
   uint8_t clone_command_moved[kVoxelCapacity];
   uint8_t clone_command_processed[kVoxelCapacity];
-  uint8_t blocked_orange_walls[kVoxelCapacity];
   uint8_t orange_component_walls[kVoxelCapacity];
-  int8_t orange_component_shifts[kVoxelCapacity];
   int32_t carrier_parent[kVoxelCapacity];
   uint8_t object_gravity_armed[kVoxelCapacity];
   uint8_t component_objects[kVoxelCapacity];
@@ -524,9 +509,7 @@ int32_t OrangeWallSupportZ(Voxel* voxels, int32_t count, int32_t wall_index) {
 #define g_pending_fall ActiveWorkspace().pending_fall
 #define g_clone_command_moved ActiveWorkspace().clone_command_moved
 #define g_clone_command_processed ActiveWorkspace().clone_command_processed
-#define g_blocked_orange_walls ActiveWorkspace().blocked_orange_walls
 #define g_orange_component_walls ActiveWorkspace().orange_component_walls
-#define g_orange_component_shifts ActiveWorkspace().orange_component_shifts
 #define g_carrier_parent ActiveWorkspace().carrier_parent
 #define g_object_gravity_armed ActiveWorkspace().object_gravity_armed
 #define g_component_objects ActiveWorkspace().component_objects
@@ -607,28 +590,23 @@ int32_t HashFind(uint64_t key) {
   }
 }
 
-void HashInsert(uint64_t key, int32_t value) {
-  int32_t slot = HashSlot(key);
-  while (g_hash_entries[slot].stamp == g_hash_generation &&
-         g_hash_entries[slot].key != key) {
-    slot = (slot + 1) & kHashMask;
-  }
-  g_hash_entries[slot] = {key, value, g_hash_generation};
+// A clone can temporarily enter the player's cell before the player moves.
+// The departing player still owns the original support contacts. An orange
+// actuator can likewise overlap an obstacle while a proposal is checked.
+// Both lookups must be independent of voxel storage order.
+int32_t OccupantPriority(uint32_t role) {
+  return role == kPlayerRole ? 2 : IsOrangeWallRole(role) ? 0 : 1;
 }
 
-// Orange volume may overlap another solid while an actuator proposal is
-// checked. Keep the obstacle visible to collision queries regardless of which
-// voxel was inserted last. Ordinary non-overlapping scenes use HashInsert.
-void HashInsertOrangeScene(uint64_t key, int32_t value, const Voxel* voxels) {
+void HashInsert(uint64_t key, int32_t value, const Voxel* voxels = nullptr) {
   int32_t slot = HashSlot(key);
   while (g_hash_entries[slot].stamp == g_hash_generation &&
          g_hash_entries[slot].key != key) {
     slot = (slot + 1) & kHashMask;
   }
   const HashEntry& previous = g_hash_entries[slot];
-  if (previous.stamp == g_hash_generation &&
-      IsOrangeWallRole(voxels[value].role) &&
-      !IsOrangeWallRole(voxels[previous.value].role)) return;
+  if (previous.stamp == g_hash_generation && voxels != nullptr &&
+      OccupantPriority(voxels[previous.value].role) > OccupantPriority(voxels[value].role)) return;
   g_hash_entries[slot] = {key, value, g_hash_generation};
 }
 
@@ -726,7 +704,7 @@ void BuildSpatialIndex(Voxel* voxels, int32_t count, int32_t width, int32_t heig
           g_next_dynamic_column_voxel[index] = g_dynamic_column_heads[cell];
           g_dynamic_column_heads[cell] = index;
         }
-        HashInsert(SpatialKey(voxel.x, voxel.y, voxel.z, width), index);
+        HashInsert(SpatialKey(voxel.x, voxel.y, voxel.z, width), index, voxels);
       }
       return;
     }
@@ -744,7 +722,7 @@ void BuildSpatialIndex(Voxel* voxels, int32_t count, int32_t width, int32_t heig
         g_next_dynamic_column_voxel[index] = g_dynamic_column_heads[cell];
         g_dynamic_column_heads[cell] = index;
       }
-      HashInsertOrangeScene(
+      HashInsert(
           SpatialKey(voxel.x, voxel.y, VoxelPhysicalZ(voxels, count, index), width),
           index, voxels);
     }
@@ -776,7 +754,7 @@ void BuildSpatialIndex(Voxel* voxels, int32_t count, int32_t width, int32_t heig
         g_next_column_voxel[index] = g_column_heads[cell];
         g_column_heads[cell] = index;
       }
-      HashInsert(SpatialKey(voxel.x, voxel.y, voxel.z, width), index);
+      HashInsert(SpatialKey(voxel.x, voxel.y, voxel.z, width), index, voxels);
     }
     return;
   }
@@ -790,7 +768,7 @@ void BuildSpatialIndex(Voxel* voxels, int32_t count, int32_t width, int32_t heig
       g_next_column_voxel[index] = g_column_heads[cell];
       g_column_heads[cell] = index;
     }
-    HashInsertOrangeScene(
+    HashInsert(
         SpatialKey(voxel.x, voxel.y, VoxelPhysicalZ(voxels, count, index), width),
         index, voxels);
   }
@@ -805,38 +783,28 @@ int32_t FindVoxelAt(
     int32_t height) {
   if (!IsInsideRoom(x, y, width, height)) return -1;
   if (g_linear_spatial) {
-    int32_t orange_occupant = -1;
+    int32_t occupant = -1;
     for (int32_t index = 0; index < g_spatial_voxel_count; ++index) {
-      if (VoxelBlocksSpace(voxels, g_spatial_voxel_count, index) &&
-          voxels[index].x == x && voxels[index].y == y &&
-          (IsOrangeWallRole(voxels[index].role)
-              ? OrangeWallOccupiesZ(
-                    voxels, g_spatial_voxel_count, index, z)
-              : voxels[index].z == z)) {
-        if (!IsOrangeWallRole(voxels[index].role)) return index;
-        orange_occupant = index;
+      if (voxels[index].x == x && voxels[index].y == y &&
+          VoxelBlocksSpace(voxels, g_spatial_voxel_count, index) &&
+          VoxelPhysicalZ(voxels, g_spatial_voxel_count, index) == z) {
+        if (voxels[index].role == kPlayerRole) return index;
+        if (occupant < 0 ||
+            OccupantPriority(voxels[index].role) > OccupantPriority(voxels[occupant].role)) {
+          occupant = index;
+        }
       }
     }
-    return orange_occupant;
+    return occupant;
   }
   const uint64_t key = SpatialKey(x, y, z, width);
   const int32_t dynamic = HashFind(key);
-  if (dynamic >= 0) return dynamic;
-  const int32_t immutable = ActiveWorkspace().prepared_index_active
-      ? StaticHashFind(key)
-      : -1;
-  if (immutable >= 0) return immutable;
-  if (ActiveWorkspace().scene_has_orange_mechanisms) {
-    // Hash the column top for the common lookup, then resolve lower cells of
-    // an extended supported wall only on a miss. Orange-wall counts are tiny
-    // in authored rooms and this keeps the general spatial table compact.
-    for (int32_t index = 0; index < g_spatial_voxel_count; ++index) {
-      if (IsOrangeWallRole(voxels[index].role) && voxels[index].x == x &&
-          voxels[index].y == y && OrangeWallOccupiesZ(
-              voxels, g_spatial_voxel_count, index, z)) {
-        return index;
-      }
-    }
-  }
-  return -1;
+  // Each solid wall record occupies exactly one indexed voxel. There are
+  // no inferred cells underneath it to scan for on a miss. In a prepared
+  // scene, honor the same fixed-obstacle priority as HashInsert
+  // even though terrain and moving walls are in separate tables.
+  if (!ActiveWorkspace().prepared_index_active ||
+      (dynamic >= 0 && !IsOrangeWallRole(voxels[dynamic].role))) return dynamic;
+  const int32_t immutable = StaticHashFind(key);
+  return immutable >= 0 ? immutable : dynamic;
 }

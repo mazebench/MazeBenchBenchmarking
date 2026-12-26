@@ -5,6 +5,8 @@ int32_t CreateObject(uint8_t kind) {
   g_object_gravity_armed[object] = 0;
   g_object_falling[object] = 0;
   g_inherited_support_motion[object] = 0;
+  // A blocked push can finish before the next Ice tick clears this flag.
+  g_deferred_slope_objects[object] = 0;
   return object;
 }
 
@@ -122,7 +124,7 @@ int32_t PlayerLiftSideAttachmentVoxel(
   }
   const Voxel& lift = voxels[member];
   const int32_t orientation = lift.generic_id >= 0
-      ? lift.generic_id / 2
+      ? OrangeLocalId(lift) / 2
       : 0;
   int32_t support_x = lift.x;
   int32_t support_y = lift.y;
@@ -137,6 +139,7 @@ int32_t PlayerLiftSideAttachmentVoxel(
   } else {
     return -1;
   }
+  if (!VoxelStaysInRoomGrid(lift, support_x, support_y)) return -1;
   const int32_t support = FindVoxelAt(
       voxels, support_x, support_y, lift.z, width, height);
   return support == g_ignored_support_voxel ||
@@ -174,6 +177,7 @@ int32_t MechanismAttachmentVoxel(
     } else {
       return -1;
     }
+    if (!VoxelStaysInRoomGrid(mechanism, support_x, support_y)) return -1;
     const int32_t support = FindVoxelAt(
         voxels, support_x, support_y, mechanism.z, width, height);
     return support == g_ignored_support_voxel ? -1 : support;
@@ -199,48 +203,43 @@ int32_t MechanismAttachmentVoxel(
   } else {
     return -1;
   }
+  if (!VoxelStaysInRoomGrid(mechanism, support_x, support_y)) return -1;
   const int32_t support = FindVoxelAt(
       voxels, support_x, support_y, support_z, width, height);
   return support == g_ignored_support_voxel ||
       PlayerLiftContactIsActor(voxels, member, support) ? -1 : support;
 }
 
-bool OrangeButtonIsMountedToWall(
-    Voxel* voxels,
-    int32_t object) {
-  if (object < 0 || g_object_kind[object] != kMechanismObject) return false;
-  const int32_t button_index = g_object_head[object];
-  if (button_index < 0 ||
-      voxels[button_index].role != kOrangeButtonRole ||
-      voxels[button_index].generic_id < 0) {
+// A fixture stays mounted even when its wall has retracted below the floor.
+// Reconstruct its position relative to the fully raised anchor in all states.
+// Temporary connected layouts must never create a mount across a room seam.
+bool OrangeFixtureTracksWall(const Voxel& fixture, const Voxel& wall) {
+  if (!IsOrangeWallRole(wall.role) || fixture.generic_id < 0 ||
+      (fixture.role != kOrangeButtonRole && fixture.role != kPlayerLiftRole) ||
+      (fixture.role == kOrangeButtonRole && OrangeScope(fixture) != OrangeScope(wall)) ||
+      !VoxelStaysInRoomGrid(fixture, wall.x, wall.y)) {
     return false;
   }
-  const Voxel& button = voxels[button_index];
-  const int32_t orientation = OrangeLocalId(button) / 2;
-  for (int32_t wall_index = 0; wall_index < g_spatial_voxel_count;
-       ++wall_index) {
-    const Voxel& wall = voxels[wall_index];
-    if (!IsOrangeWallRole(wall.role)) continue;
-    const int64_t raised_button_z = static_cast<int64_t>(button.z) +
-        OrangeWallDepth(wall);
-    if (orientation == 0 && button.x == wall.x && button.y == wall.y &&
-        raised_button_z == static_cast<int64_t>(wall.z) + 1) {
-      return true;
-    }
-    const bool matching_side =
-        (orientation == 1 && button.x == wall.x &&
-         button.y + 1 == wall.y) ||
-        (orientation == 2 && button.x - 1 == wall.x &&
-         button.y == wall.y) ||
-        (orientation == 3 && button.x == wall.x &&
-         button.y - 1 == wall.y) ||
-        (orientation == 4 && button.x + 1 == wall.x &&
-         button.y == wall.y);
-    if (matching_side && raised_button_z == wall.z) return true;
-    if (orientation == 5 && button.x == wall.x && button.y == wall.y &&
-        raised_button_z == static_cast<int64_t>(wall.z) - 1) {
-      return true;
-    }
+  const int64_t dx = static_cast<int64_t>(fixture.x) - wall.x;
+  const int64_t dy = static_cast<int64_t>(fixture.y) - wall.y;
+  const int64_t dz = static_cast<int64_t>(fixture.z) + OrangeWallDepth(wall) - wall.z;
+  switch (OrangeLocalId(fixture) / 2) {
+    case 0: return dx == 0 && dy == 0 && dz == 1;
+    case 1: return dx == 0 && dy == -1 && dz == 0;
+    case 2: return dx == 1 && dy == 0 && dz == 0;
+    case 3: return dx == 0 && dy == 1 && dz == 0;
+    case 4: return dx == -1 && dy == 0 && dz == 0;
+    case 5: return fixture.role == kOrangeButtonRole && dx == 0 && dy == 0 && dz == -1;
+    default: return false;
+  }
+}
+
+bool OrangeButtonIsMountedToWall(Voxel* voxels, int32_t object) {
+  if (object < 0 || g_object_kind[object] != kMechanismObject) return false;
+  const int32_t button = g_object_head[object];
+  if (button < 0 || voxels[button].role != kOrangeButtonRole) return false;
+  for (int32_t wall = 0; wall < g_spatial_voxel_count; ++wall) {
+    if (OrangeFixtureTracksWall(voxels[button], voxels[wall])) return true;
   }
   return false;
 }
@@ -271,7 +270,7 @@ bool OrangeButtonTracksPlayerLift(
     const Voxel& lift) {
   if (button.role != kOrangeButtonRole || button.generic_id < 0 ||
       lift.role != kPlayerLiftRole || lift.generic_id < 0 ||
-      lift.generic_id > 1) {
+      lift.generic_id > 1 || !VoxelStaysInRoomGrid(button, lift.x, lift.y)) {
     return false;
   }
   const int32_t orientation = OrangeLocalId(button) / 2;
@@ -380,6 +379,7 @@ void ResetObjectMotion() {
     // This is proposal scratch, not serialized momentum. A reused search or
     // test workspace must not inherit a different command's carrier impulse.
     g_inherited_support_motion[object] = 0;
+    g_deferred_slope_objects[object] = 0;
   }
 }
 
@@ -576,7 +576,8 @@ bool ObjectHasStableDirectSupport(
     Voxel* voxels,
     int32_t object,
     int32_t width,
-    int32_t height) {
+    int32_t height,
+    int32_t player_carrier = -1) {
   if (OrangeButtonIsMountedToWall(voxels, object)) return true;
   const int32_t attachment = MechanismAttachmentVoxel(
       voxels, object, width, height);
@@ -595,7 +596,11 @@ bool ObjectHasStableDirectSupport(
         voxels, voxel.x, voxel.y, voxel.z - 1, width, height);
     if (support < 0 || support == g_ignored_support_voxel ||
         PlayerLiftContactIsActor(voxels, member, support)) continue;
-    const int32_t support_object = g_voxel_object[support];
+    // A descending passenger can support cargo only when its carrier
+    // lands. It can never supply independent support to that same carrier.
+    const int32_t support_object =
+        player_carrier >= 0 && voxels[support].role == kPlayerRole
+            ? player_carrier : g_voxel_object[support];
     if (support_object != object &&
         (support_object < 0 || g_object_falling[support_object] == 0)) {
       return true;
@@ -726,6 +731,11 @@ bool ObjectHasPassedEverythingElse(
       voxels, count, width, height, object, -1, false, true);
 }
 
+bool SupportIsFalling(int32_t support) {
+  return support >= 0 && g_voxel_object[support] >= 0 &&
+      g_object_falling[g_voxel_object[support]] != 0;
+}
+
 bool SettleObject(
     Voxel* voxels,
     int32_t count,
@@ -739,7 +749,12 @@ bool SettleObject(
       ObjectHasDirectSupport(voxels, object, width, height)) {
     if (ObjectIsActive(voxels, object, width, height)) {
       g_object_gravity_armed[object] = 1;
-      g_object_falling[object] = 0;
+      // A lower body may still drop in this pass. Treating its rider as
+      // stationary makes the abyss boundary follow both bodies forever.
+      if (g_object_falling[object] != 0 &&
+          ObjectHasStableDirectSupport(voxels, object, width, height)) {
+        g_object_falling[object] = 0;
+      }
     }
     return false;
   }
@@ -764,12 +779,14 @@ bool SettleObject(
   }
 
   int64_t drop = INT64_MAX;
+  bool only_falling_supports = true;
   for (int32_t member = g_object_head[object]; member >= 0;
        member = g_next_object_voxel[member]) {
     const Voxel& voxel = voxels[member];
     const int32_t support = FindNearestVoxelBelow(
         voxels, count, voxel.x, voxel.y, voxel.z, object, width);
     if (support < 0) continue;
+    if (!SupportIsFalling(support)) only_falling_supports = false;
     const int64_t candidate = static_cast<int64_t>(voxel.z) - voxels[support].z - 1;
     if (candidate < drop) drop = candidate;
   }
@@ -783,7 +800,9 @@ bool SettleObject(
   g_moving_objects_fell = true;
   g_fell_objects[object] = 1;
   g_object_gravity_armed[object] = 1;
-  if (drop == INT64_MAX) {
+  // A lower object falling at the same speed never closes the gap.
+  // It cannot keep this body in the world after it passes the abyss.
+  if (drop > 0 && only_falling_supports) {
     const bool disappears = ObjectHasPassedEverythingElse(
         voxels, count, object, width, height);
     for (int32_t member = g_object_head[object]; member >= 0;
@@ -915,6 +934,7 @@ int32_t BuildVerticalComponent(
         const int32_t other = g_voxel_object[neighbor];
         if (other >= 0 && other != object &&
             (g_object_kind[other] == kWeightlessObject ||
+             voxels[neighbor].role == kPushableRole ||
              g_object_kind[other] == kCloneObject ||
              g_object_kind[other] == kPlayerObject ||
              g_object_kind[other] == kMechanismObject) &&
@@ -948,6 +968,32 @@ bool SettleSupportComponent(
       (!ComponentContainsMechanism() &&
        !ComponentContainsSupportCycle(voxels, width, height))) {
     return false;
+  }
+
+  // A beam that lands at one end does not suspend an interlocked load
+  // touching its underside. Peel off members grounded outside the cycle.
+  if (!ComponentContainsMechanism()) {
+    bool landed;
+    do {
+      landed = false;
+      for (int32_t object = 0; object < g_object_count; ++object) {
+        if (g_component_objects[object] == 0) continue;
+        for (int32_t member = g_object_head[object]; member >= 0;
+             member = g_next_object_voxel[member]) {
+          const Voxel& voxel = voxels[member];
+          if (voxel.z == INT32_MIN) continue;
+          const int32_t support = FindVoxelAt(
+              voxels, voxel.x, voxel.y, voxel.z - 1, width, height);
+          if (support < 0 || support == g_ignored_support_voxel) continue;
+          const int32_t base = g_voxel_object[support];
+          if (base >= 0 && g_component_objects[base] != 0) continue;
+          g_component_objects[object] = 0;
+          landed = true;
+          break;
+        }
+      }
+    } while (landed);
+    if (!g_component_objects[first_object]) return false;
   }
 
   // A hovering terrain lift anchors its entire support stack. Do not let an
@@ -1055,7 +1101,7 @@ void SettleFlaggedObjects(
            g_object_kind[object] != kPlayerObject &&
            g_object_kind[object] != kMechanismObject) ||
           (g_object_kind[object] == kWeightlessObject &&
-           g_weightless_object_count <= 1) ||
+           g_object_count <= 1) ||
           !ObjectIsActive(voxels, object, width, height)) {
         continue;
       }

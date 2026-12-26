@@ -1,4 +1,5 @@
 import { CurrentVersions } from "./benchmarking/current-version.mjs";
+import { portalForRoom } from "./play/current/room-portals.mjs";
 import { ensureServerHeap, startReaderService } from "./benchmarking/server-resources.mjs";
 import { createCatalogServer } from "./benchmarking/catalog-server.mjs";
 import { createLocalProjectHandler } from "./scripts/lib/local-project-http.mjs";
@@ -122,6 +123,7 @@ async function saveV2Level(request, response, fileName) {
     const unknown = room.objects.find((object) =>
       !v2Manifest.blocks.some((block) => block.id === object.blockId));
     if (unknown) throw new Error(`Unknown v2 blockId: ${unknown.blockId}.`);
+    if (!portalForRoom(room)) throw new Error("Place one player start on a clear floor or fixed block for the room portal.");
     const canonical = encodeVoxelRoom(room);
     const source = `${JSON.stringify(canonical)}\n`;
     const save = editorSaveQueue.catch(() => {}).then(async () => {

@@ -15,17 +15,18 @@ import {
   countActiveRoleV1,
   engineRoleIdForObject,
   engineStatesEqualV1
-} from "../../engine/v1/adapter.mjs";
-import { instantiateMazeBenchEngineV1 } from "../../engine/v1/engine.mjs";
-import { ConnectedWorldSessionV1 } from "../../play/v1/connected-world-session.mjs";
+} from "../../engine/current/adapter.mjs";
+import { instantiateMazeBenchEngineV1 } from "../../engine/current/engine.mjs";
+import { ConnectedWorldSessionV1 } from "../../play/current/connected-world-session.mjs";
+import { hasUnlockedPortal, playerOnPortal, portalForRoom, unlockPortal } from "../../play/current/room-portals.mjs";
 import { cameraRelativeMoveDirection } from "../../play/v1/camera-relative-input.mjs";
-import { renderAsciiFrameV1 } from "../../render-ascii/v1/ascii-scene.mjs";
+import { renderAsciiFrameV2 } from "../../render-ascii/v2/ascii-scene.mjs";
 import {
   V2_WORLD_FORMAT,
   decodeVoxelRoom
 } from "../../render/v1/voxel-world-v2.mjs";
 
-export const BENCHMARK_RUNTIME_VERSION = 1;
+export const BENCHMARK_RUNTIME_VERSION = 2;
 export const GAME_WON_GEM_COUNT = 100;
 export const DEFAULT_START_ROOM = "HxI";
 
@@ -74,7 +75,8 @@ function stateHash(state) {
   return createHash("sha256").update(JSON.stringify({
     roomFile: state.roomFile,
     objects: stateObjectsForHash(state.state),
-    gemsCollected: [...state.gemsCollected].sort()
+    gemsCollected: [...state.gemsCollected].sort(),
+    unlockedPortals: Object.entries(state.unlockedPortals).sort()
   })).digest("hex");
 }
 
@@ -115,6 +117,7 @@ function publicAction(action) {
     gemsCollected: action.gemsCollected,
     totalGems: action.totalGems,
     roomsVisited: action.roomsVisited,
+    ...(action.portalUnlocked ? { portalUnlocked: action.portalUnlocked } : {}),
     novel: action.novel,
     stateHash: action.stateHash,
     player: action.player,
@@ -153,7 +156,7 @@ function normalizeActionText(value) {
   const raw = String(value || "").trim();
   const lower = raw.toLowerCase().replace(/\s+/g, " ");
   const movementAliases = { u: "up", r: "right", d: "down", l: "left" };
-  if (movementAliases[lower]) return movementAliases[lower];
+  if (Object.hasOwn(movementAliases, lower)) return movementAliases[lower];
   if (MOVEMENT_ACTIONS.has(lower) || CAMERA_ACTIONS.has(lower) || lower === "undo" || lower === "reset") {
     return lower;
   }
@@ -194,7 +197,7 @@ export async function loadBenchmarkAssets(projectRoot, runDirectory = null) {
       const decorate = (fileName, decoded) => {
         const position = manifest.rooms[fileName];
         if (!position) throw new Error('Room revision is outside the world topology.');
-        return {...decoded, fileName, legacyFileName: `${fileName.replace(/\.json$/i, "")}.txt`,
+        return {...decoded, portal: portalForRoom(decoded), fileName, legacyFileName: `${fileName.replace(/\.json$/i, "")}.txt`,
           position, columnIndex:columnIndexes.get(position[0]), rowIndex:rowIndexes.get(position[1])};
       };
       let configuration;
@@ -206,7 +209,7 @@ export async function loadBenchmarkAssets(projectRoot, runDirectory = null) {
         ? new LiveWorldRooms(runDirectory,configuration,decorate) : null;
       const rooms = liveWorld ? liveWorld.rooms() : await Promise.all(entries.map(async ([fileName]) =>
         decorate(fileName,decodeVoxelRoom(JSON.parse(await readFile(path.join(levelRoot,fileName),'utf8'))))));
-      const wasm = await readFile(path.join(projectRoot, "engine", "v1", "voxel_physics.wasm"));
+      const wasm = await readFile(path.join(projectRoot, "engine/current/voxel_physics.wasm"));
       const engine = await instantiateMazeBenchEngineV1(wasm);
       const blocks = manifest.blocks || [];
       return {
@@ -280,6 +283,7 @@ export class BenchmarkGameRuntime {
       pitch: 1,
       gemsCollected: [],
       visitedRooms: [room.fileName],
+      unlockedPortals: {},
       roomEntryStates: { [room.fileName]: clone(startingState) },
       stateHashes: [],
       noveltyVersion: NOVELTY_VERSION,
@@ -291,6 +295,7 @@ export class BenchmarkGameRuntime {
       cameraActions: 0,
       blockedActions: 0
     };
+    unlockPortal(internal.unlockedPortals, room, player);
     internal.stateHashes.push(stateHash(internal));
     internal.noveltyHashes.push(noveltyStateHash(internal.roomFile, internal.state, assets.definitions));
     internal.positions.push(positionFor(room, player, assets.roomWidth, assets.roomHeight));
@@ -309,8 +314,8 @@ export class BenchmarkGameRuntime {
       loadBenchmarkAssets(projectRoot, runDirectory),
       readCheckpointJson(runDirectory)
     ]);
-    if (internal.version !== BENCHMARK_RUNTIME_VERSION) {
-      throw new Error(`Unsupported benchmark runtime version ${internal.version}.`);
+    if (internal.version !== BENCHMARK_RUNTIME_VERSION || !internal.unlockedPortals) {
+      throw new Error("This checkpoint needs its original benchmark runtime and portal rules.");
     }
     if (internal.noveltyVersion !== NOVELTY_VERSION || internal.noveltyHashes?.length !== internal.actionCount + 1) {
       throw new Error("This checkpoint needs the audited terrain-free novelty recalculation before resuming.");
@@ -371,11 +376,26 @@ export class BenchmarkGameRuntime {
     }) };
   }
 
+  portalStatus() {
+    // A visit can keep the old geometry until exit. The room command always
+    // targets the latest start, including when selecting the active room.
+    const { liveWorld, roomsByFile } = this.assets;
+    // An editor save can happen between two observations with no intervening move.
+    liveWorld?.refresh();
+    const rooms = Object.keys(this.internal.unlockedPortals)
+      .map(file => liveWorld ? liveWorld.room(file) : roomsByFile.get(file))
+      .filter(room => room && (!liveWorld || hasUnlockedPortal(this.internal.unlockedPortals, room)));
+    return {
+      portal_unlocked: rooms.some(room => room.fileName === this.internal.roomFile),
+      unlocked_rooms: rooms.map(roomLabel).sort()
+    };
+  }
+
   async renderObservation(options = {}) {
     if (this.persistenceError) throw this.persistenceError;
     const room = this.room;
     const renderedRoom = this.assets.engine.roomFromState(this.internal.state, room);
-    const frame = await renderAsciiFrameV1(renderedRoom, this.assets.blocks, {
+    const frame = await renderAsciiFrameV2(renderedRoom, this.assets.blocks, {
       ...this.assets.asciiOptions,
       yaw: this.internal.yaw,
       pitch: this.internal.pitch
@@ -396,6 +416,7 @@ export class BenchmarkGameRuntime {
       gems_total: GAME_WON_GEM_COUNT,
       gems_remaining_in_room: countActiveRoleV1(this.internal.state, this.assets.definitions, "goal"),
       rooms_visited: this.internal.visitedRooms.length,
+      ...this.portalStatus(),
       visited_rooms: this.internal.visitedRooms
         .map((fileName) => roomLabel(this.assets.roomsByFile.get(fileName)))
         .sort(),
@@ -418,7 +439,7 @@ export class BenchmarkGameRuntime {
       allowed_actions: [
         "up", "down", "left", "right", "undo", "reset",
         "camera up", "camera down", "camera left", "camera right",
-        "room HxI (visited rooms only)"
+        "room XxY (unlocked portals only)"
       ]
     };
   }
@@ -484,6 +505,7 @@ export class BenchmarkGameRuntime {
     let animationCycle = null;
     let changed = false;
     let roomUpdated = false;
+    let portalUnlocked;
 
     if (MOVEMENT_ACTIONS.has(action)) {
       const worldDirection = cameraRelativeMoveDirection(action, this.internal.yaw);
@@ -498,8 +520,9 @@ export class BenchmarkGameRuntime {
       animationFrames = frames;
       animationCycle = simulation.cycle || null;
       for (const frame of frames) {
-        this.collectMissingGems(frame.room, frame.state);
-        // A cycle rollback can restore an earlier board after a gem was credited.
+        // The transient frames of a rolled-back command remain viewable.
+        // They must not grant permanent gems or room access.
+        if (!simulation.cycle) this.collectMissingGems(frame.room, frame.state);
         frame.state = this.withoutCollectedGems(frame.room, frame.state);
       }
       const afterRoom = simulation.room || beforeRoom;
@@ -508,10 +531,21 @@ export class BenchmarkGameRuntime {
         this.internal.roomRevision = afterRoom.liveRevision;
       }
       this.internal.roomFile = afterRoom.fileName;
-      // A room unlocks when the command settles there with a living player.
-      const survived = Boolean(playerIn(simulation.final, this.assets.definitions));
-      if (survived) this.noteVisited(afterRoom, simulation.final);
-      this.collectMissingGems(afterRoom, simulation.final);
+      // A walkway can visit a room without granting access to its start.
+      // Ignore clones, intermediate frames, dead arrivals and cycle rollbacks.
+      const landed = playerIn(simulation.final, this.assets.definitions);
+      const survived = Boolean(landed);
+      if (survived && !simulation.cycle) {
+        this.noteVisited(afterRoom, simulation.final);
+        // Undo can revisit an older board. Its obsolete spiral must neither
+        // grant a new destination nor overwrite an earned replacement.
+        const latest = this.assets.liveWorld?.room(afterRoom.fileName);
+        if ((!latest || latest === afterRoom || playerOnPortal(latest, landed)) &&
+            unlockPortal(this.internal.unlockedPortals, afterRoom, landed)) {
+          portalUnlocked = roomLabel(afterRoom);
+        }
+      }
+      if (!simulation.cycle) this.collectMissingGems(afterRoom, simulation.final);
       this.internal.state = this.withoutCollectedGems(afterRoom, simulation.final);
       changed = afterRoom.fileName !== beforeRoom.fileName ||
         !engineStatesEqualV1(beforeState, this.internal.state, this.assets.definitions);
@@ -557,6 +591,9 @@ export class BenchmarkGameRuntime {
       const spawnState = this.withoutCollectedGems(spawnRoom, this.assets.engine.createState(spawnRoom));
       if (!playerIn(spawnState, this.assets.definitions)) {
         throw new Error(`Room ${action.slice(5)} has no authored player start.`);
+      }
+      if (!hasUnlockedPortal(this.internal.unlockedPortals, spawnRoom)) {
+        throw new Error(`Room ${action.slice(5)} is locked. Stand on its spiral first.`);
       }
       changed = destination.fileName !== beforeRoom.fileName ||
         !engineStatesEqualV1(beforeState, spawnState, this.assets.definitions) ||
@@ -617,6 +654,7 @@ export class BenchmarkGameRuntime {
       gemsCollected: Math.max(0, this.internal.gemsCollected.length - (this.internal.actions.at(-1)?.totalGems || 0)),
       totalGems: this.internal.gemsCollected.length,
       roomsVisited: this.internal.visitedRooms.length,
+      ...(portalUnlocked ? { portalUnlocked } : {}),
       novel,
       stateHash: hash,
       ...(this.assets.liveWorld ? {worldRevision:this.internal.worldRevision,roomRevisionBefore:beforeRoom.liveRevision,roomRevisionAfter:this.internal.roomRevision,roomUpdated} : {}),
@@ -725,7 +763,7 @@ export class BenchmarkGameRuntime {
           action: this.internal.actions.at(-1), frames: animationFrames, cycle: animationCycle, writeText: text,
           render: async ({ room, state, camera }) => ({
             room: roomLabel(room), camera,
-            level: (await renderAsciiFrameV1(this.assets.engine.roomFromState(state, room), this.assets.blocks, { ...this.assets.asciiOptions, ...camera })).text
+            level: (await renderAsciiFrameV2(this.assets.engine.roomFromState(state, room), this.assets.blocks, { ...this.assets.asciiOptions, ...camera })).text
           })
         });
       }

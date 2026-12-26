@@ -11,6 +11,7 @@ import { applySolidFade } from "./solid-fade.mjs";
 import { AnimatedWallContacts, contactShape } from "../../ui/orange-wall-contacts.mjs";
 import { TruncateCaps } from "./truncate-caps.mjs";
 import { ModelTruncateCaps } from "../../ui/model-truncate-caps.mjs";
+import { addPortalSpirals } from "../../render/portal-spiral.mjs";
 
 const markerAxis = new THREE.Vector3(0, 0, 1);
 
@@ -47,6 +48,7 @@ function buildContent(renderer, objects, rooms = []) {
   data.gems.forEach(record => renderer.addGemAsset(content, record, dimensions));
   data.specialPieces.filter(record => record.definition.kind !== "slope")
     .forEach(record => addSpecialPiece(content, record, dimensions));
+  if (rooms.length) addPortalSpirals(content, { ...renderer.world, rooms }, dimensions);
   const view = Object.create(renderer);
   view.content = content;
   view.addEditorGrid(data.editorGridCells);

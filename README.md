@@ -90,11 +90,28 @@ A few rules worth knowing:
 
 - **Edges are doors.** Walk off a room's edge to enter its neighbour. Rooms you leave
   are restored when you come back.
+- **A violet spiral marks the room's start.** End a move on the spiral to unlock
+  it. A bridge above it, a path underneath it or a slide across it leaves it
+  locked. Select a violet room on the map to return to its fresh starting board.
+  H×I starts unlocked. Undo and reset preserve earned portals.
 - **Death is undoable.** Falling into a pit or getting crushed can always be undone.
 - **Reset** restores the room as it was when you entered it.
 - **Sequences.** Paste a UDLR string such as `RRUULD` into *Move sequence* to play it
   back. The *Room moves* panel records your moves in the same format.
 - **Tweens** (smooth motion) can be switched off under *Playback settings*.
+
+### Review the starts
+
+Open [the 11 initial edits first](http://localhost:8080/editor/v1/?room=IxB&portals=1&order=changed)
+or [all rooms in grid order](http://localhost:8080/editor/v1/?room=AxA&portals=1).
+Choose **Approve & next** to remember a placement in this browser. **Skip**
+leaves the room in the queue. Click a clear floor or the top of a fixed block
+to move the player start and spiral together, then choose **Save**. Preview
+opens a separate play session so you can try a puzzle from its saved start.
+The [room-route audit](docs/room-route-audit.md) describes the shortcuts.
+For the engine changes, verification steps and remaining design decisions,
+see the [project review](docs/project-review.md) and the
+[orange wall cases](docs/orange-wall-review.md).
 
 ## Watch a solution replay
 
@@ -113,6 +130,8 @@ you can pause, scrub and watch from any angle.
 Plain text with one move per line (`up`, `left`, …), `UDLR` strings, `room X×Y` jumps
 and Solutions JSON exports all work. Replays start in H×I unless the file names
 another start room.
+The viewer flags jumps to unearned portals in earlier movies. Solutions
+rechecks those jumps before accepting a route for play.
 
 <br clear="right">
 <br>
@@ -138,6 +157,57 @@ The camera stays yours while the movie plays, and pausing or seeking keeps your 
 - **3D / ASCII** switches views without losing your place.
 - Importing never changes your saved solutions or the rooms.
 
+### Compare solutions room by room
+
+Put the canonical export first. Pass two or more full solutions, verbose
+exports or text command lists. This local viewer starts on port 8081.
+
+```sh
+npm run review:solutions -- --revision 6e71b91 --save /tmp/review.json canonical.json candidate.json
+```
+
+Use [the comparison player](http://localhost:8081/) to select a room, a gem
+or exit, and a run. Follow the arrows above a board to see how the player
+got there. **First difference** stops just before the moves diverge.
+**See objective** seeks both boards to the selected pickup or exit.
+Flags, notes and review progress stay in this browser. **Export notes** saves
+a copy with the exact input hashes. Keep the cache private as it contains moves.
+
+Omit `--revision` for the live layout and engine. Reopen a saved comparison
+with `npm run review:solutions -- --revision 6e71b91 --data /tmp/review.json`.
+The server rejects a cache whose world or physics differs. Historical movies
+can include locked jumps. Check a 100-gem win against the current world with
+`npm run audit:routes -- --verify-win solution.json`. Use `--verify` to
+require all 256 spirals as well.
+
+To keep a historical recording on its original board while testing a new
+walkthrough, run the following from the project root.
+
+```sh
+npm run review:solutions -- --guide --port 18183 \
+  --canonical-revision 6e71b91 --canonical canonical.json \
+  --audit-canonical --check-saved shortest.json all-spirals.json
+```
+
+Use the [walkthrough](http://localhost:18183/replays/v1/review/guide.html)
+to play through a run, jump to a gem, or choose a particular visit.
+The [ten biggest cuts](http://localhost:18183/replays/v1/review/?filter=cuts&hide=reviewed)
+compare the first new run against visits of at least 200 canonical moves.
+Both walks must reach the same gem or the same exit tile, including height,
+with the same pickups along the way. Check the entrance and any changed
+board before treating a shorter walk as a bypass.
+[Skipped rooms](http://localhost:18183/replays/v1/review/?filter=skips)
+lists canonical rooms where the new run never stops. A launch can fly
+through such a room.
+
+`--check-saved` enables a fresh test of the selected walks after an editor
+save. When the replay and current physics differ, the dialog tests the
+same saved layout with both engines. The two recordings retain their original
+boards. Add `--paths FILE`
+to explore independently verified walks from each entrance. See the
+[room audit](docs/room-route-audit.md#check-local-walks) for the input
+format and the limits of these checks.
+
 ## What agents see
 
 <img align="right" src="docs/media/play-ascii.gif" width="360" alt="The same walk rendered as ASCII text">
@@ -146,8 +216,9 @@ In ASCII mode, each tile is a 4 × 4 block of characters, so a room is at most
 64 × 64 characters. Upper-case letters are top faces. Lower-case letters are the
 sides you see when the camera is tilted.
 
-Agents are told only that `P` is the player and `G` is a gem. Everything else must
-be worked out by playing. For humans, here is the key to the common glyphs:
+Agents see the current room's `portal_unlocked` flag on a live observation.
+The spiral is violet in Vision and uses `◎` in ASCII. The player can cover it.
+These are the common ASCII glyphs.
 
 | Glyph | Meaning      | Glyph | Meaning          |
 | :---: | ------------ | :---: | ---------------- |
@@ -169,8 +240,8 @@ Agents act through a small MCP tool set:
 | `python_exec`   | *Python only:* runs code in an isolated, network-free workspace.             |
 | `code_exec`     | *Any language:* runs code in a Docker sandbox.                               |
 
-Every action records its full animation. Agents can read those frames at no cost,
-which matters when one press sends the player sliding across a room of ice.
+Agents can read animation frames at no cost, including the full path of an ice
+slide. New Main World runs reconstruct frames on demand using the pinned engine.
 
 In **Vision** mode the board is a PNG of the 3D render instead, with no ASCII, object
 list or coordinates. See [the vision setup](benchmarking/vision/README.md).
@@ -374,6 +445,13 @@ and world inventory that new AI benchmark runs use.
 - **Pinned worlds.** New Main World runs get a private snapshot of the engine and world,
   and existing runs stay pinned to their recorded revisions. Editor saves no longer
   reach a run in progress.
+- **Compact replays.** In a versioned Main World run, choose **Download replay →
+  Actions JSON**. Verify it offline with
+  `node scripts/replay-benchmark-actions.mjs /path/to/actions.json`.
+  Keep the original installed release. Runs that used in-progress engine or
+  room updates also need the original run directory as the second argument.
+  The signed journal keeps the extra state for fast resume, undo and seeking.
+  An actions download cannot restore a model session or replace a backup.
 
 <details>
 <summary><b>Rebuilding the version catalogue</b></summary>

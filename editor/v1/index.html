@@ -17,7 +17,7 @@
         <div class="editor-title"><strong>Editor</strong><span id="room-name">—</span></div>
       </div>
       <nav class="editor-actions" aria-label="Editor actions">
-        <a id="play-link" href="../../play/v1/">Play</a>
+        <a id="play-link" href="../../play/v1/">Preview</a>
         <button id="undo" type="button" title="Undo last edit (⌘Z / Ctrl+Z)" disabled>Undo</button>
         <button id="save" type="button" title="Save room (⌘S / Ctrl+S)" disabled>Saved</button>
         <details id="editor-menu" class="editor-menu">
@@ -45,6 +45,24 @@
       </section>
 
       <aside class="editor-sidebar" aria-label="Editor tools and room settings">
+        <section class="panel portal-panel" aria-label="Portal review">
+          <div class="portal-summary">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14"/><path d="M16 16c0-4 6-3 6 1 0 7-13 7-13-1 0-11 17-12 17-1 0 6-4 10-9 11"/></svg>
+            <div><strong>Portal start</strong><output id="portal-location" aria-label="Portal coordinates"></output></div>
+            <button id="portal-toggle" type="button" aria-pressed="false" disabled>Review</button>
+          </div>
+          <div id="portal-review" hidden>
+            <p id="portal-help" class="description"></p>
+            <div class="portal-actions">
+              <button type="button" id="portal-approve">Approve &amp; next</button>
+              <button type="button" id="portal-next">Skip</button>
+            </div>
+            <div class="portal-progress">
+              <progress id="portal-progress" aria-label="Portal review progress"></progress>
+              <span id="portal-count"></span>
+            </div>
+          </div>
+        </section>
         <section class="panel tools-panel">
           <div class="panel-heading"><div><span>Toolbox</span><strong id="tool-name">Floor</strong></div></div>
           <p id="tool-description" class="description">Plain ground.</p>

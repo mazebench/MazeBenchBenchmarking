@@ -1,5 +1,5 @@
-// Read-only derivatives for both observation modes. ASCII reconstruction runs
-// only in memory and verifies every saved state hash; vision uses saved frames.
+// Read-only derivatives for both observation modes. New releases can rebuild
+// any action in memory. Legacy Vision histories still use saved frames.
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { VisionRuntime as LegacyVisionRuntime } from './vision/runtime.mjs';
@@ -11,10 +11,20 @@ import { readCheckpointJson } from './v1/checkpoint-json.mjs';
 import { verifyJournal, isIncremental } from './storage/journal.mjs';
 import { ReplayWindows, replayWorld } from './replay-windows.mjs';
 import { RecordedReplayBuilder } from './recorded-replay.mjs';
-import { openAsciiReplay, readAsciiReplayHistory } from './ascii-replay-source.mjs';
+import { openAsciiReplay, readAsciiReplayHistory, replaySeed } from './ascii-replay-source.mjs';
+
+// Both sequential and windowed playback must check the pinned Vision policy.
+async function verifiedVisionRuntime(root, directory, metadata) {
+  await verifyRunIntegrity(root, directory, metadata.integrity);
+  const installed = file => import(pathToFileURL(path.join(root, 'benchmarking', file)));
+  const provider = metadata.capability_policy?.name === PROVIDER_VISION_POLICY;
+  const policy = await installed(provider ? 'vision-providers/policy.mjs' : 'vision/policy.mjs');
+  await (provider ? policy.verifyProviderVisionIntegrity : policy.verifyVisionIntegrity)(root, directory, metadata);
+  return (await installed('vision/runtime.mjs')).VisionRuntime;
+}
 
 export class PlaybackReplay {
-  windows = new ReplayWindows();
+  windows = new ReplayWindows(verifiedVisionRuntime);
   constructor(root) { this.root = root; this.cache = new Map(); this.loading = new Map(); }
   async movie(directory, {limit = Infinity} = {}) {
     if (this.loading.has(directory)) return this.loading.get(directory);
@@ -43,23 +53,18 @@ export class PlaybackReplay {
     const vision = metadata.observation_mode === 'vision';
     let VisionRuntime = LegacyVisionRuntime;
     if (vision) {
-      const installed = file => import(pathToFileURL(path.join(this.root, 'benchmarking', file)));
       const provider = metadata.capability_policy?.name === PROVIDER_VISION_POLICY;
       const verify = provider ? verifyProviderVisionIntegrity : verifyVisionIntegrity;
-      // New releases pin the reader as well as the projection. It understands
-      // their authenticated frame log and their provider tool catalog.
       if (manifest.files?.['benchmarking/v1/compact-storage.mjs']) {
-        await verifyRunIntegrity(this.root, directory, metadata.integrity);
-        const policy = await installed(provider ? 'vision-providers/policy.mjs' : 'vision/policy.mjs');
-        await (provider ? policy.verifyProviderVisionIntegrity : policy.verifyVisionIntegrity)(this.root, directory, metadata);
-        ({ VisionRuntime } = await installed('vision/runtime.mjs'));
+        VisionRuntime = await verifiedVisionRuntime(this.root, directory, metadata);
       } else await verify(this.root, directory, metadata);
     }
     else await verifyRunIntegrity(this.root,directory,metadata.integrity);
     if (!entry || entry.value.epoch !== epoch || entry.value.action_count > count) {
       const source = vision ? null : await openAsciiReplay(this.root,directory,metadata);
       const runtime = vision ? await VisionRuntime.open(this.root,directory) : source.runtime, assets = runtime.assets;
-      const world = replayWorld(assets, manifest);
+      const { startingWorld } = source ?? await replaySeed(directory, head, runtime.internal.actions[0]);
+      const world = replayWorld(assets, manifest, startingWorld);
       entry = {source,runtime,world,builder:new RecordedReplayBuilder(world),value:{epoch,action_count:-1}};
     } else if (vision && entry.runtime.internal.actionCount !== count) entry.runtime = await VisionRuntime.open(this.root,directory);
     else if (!vision && entry.source.saved.actionCount !== count) entry.source.saved = await readAsciiReplayHistory(directory);
@@ -73,7 +78,7 @@ export class PlaybackReplay {
           const set = runtime.frameSet(move), index = JSON.parse((await runtime.readRecord(set.animation.index_record)).content), frames = [];
           for (const item of index.frames) {
             const {frame} = await runtime.readRecord(item.record);
-            frames.push({room:item.room,objects:frame.room.objects,camera:frame.camera});
+            frames.push({room:item.room,objects:frame.room.objects,camera:frame.camera,portal:frame.room.portal ?? null});
           }
           record = {action:move ? set : {action:'initial',totalGems:0},frames,cycle:index.cycle};
         } else record = await source.readMove(move);

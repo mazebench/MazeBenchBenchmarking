@@ -45,8 +45,8 @@
       "demo": { "layout": ["p i i+$ i+I i+I ."], "moves": "R" }
     },
     "p": {
-      "name": "Player",
-      "description": "The starting position for this room. Place exactly one.",
+      "name": "Portal start",
+      "description": "The spiral and player start move together. Pick a floor or fixed surface on the main route. A player must finish a move here to unlock travel.",
       "demo": { "layout": [". . .", ". $ .", ". . ."], "moves": "RL" }
     },
     "c0": {

@@ -2,6 +2,8 @@ import { ThreeMazeRendererV1 } from '../../render/v1/three-renderer.mjs';
 import { loadAssetModels, assetReady } from '../../render/v1/asset-renderers.mjs';
 import { V2_WORLD_FORMAT } from '../../render/v1/voxel-world-v2.mjs';
 import * as THREE from '../../render/vendor/three.module.min.js';
+import { FLOOR_DROP } from '../../render/v1/polycube-mesh.mjs';
+import { addPortalSpirals } from '../../render/portal-spiral.mjs';
 let renderer;
 window.renderVisionFrame = async ({ room, blocks, camera }) => {
   // The trusted caller provides one already-projected room. This page never
@@ -16,6 +18,7 @@ window.renderVisionFrame = async ({ room, blocks, camera }) => {
     rooms:[{...room,columnIndex:0,rowIndex:0,position:['A','A']}],blocks:definitions,blockDefinitions:new Map(definitions.map(b=>[b.id,b])) };
   if(!renderer)renderer=new ThreeMazeRendererV1(document.getElementById('board'),world,{mode:'play'});
   else renderer.setWorld(world);
+  addPortalSpirals(renderer.content, world, renderer, null, FLOOR_DROP);
   renderer.fuzzyOverlay.setEnabled?.(false);
   renderer.heading=camera.yaw;renderer.yaw=camera.yaw*Math.PI/2;
   renderer.pitch=[Math.PI/2-0.001,3*Math.PI/8,Math.PI/4,Math.PI/8,0][camera.pitch];

@@ -111,3 +111,18 @@ dialog{width:min(580px,calc(100vw - 32px));padding:24px;border:1px solid #ffffff
 /* Brief saves and moves lock controls without flashing their disabled opacity. */
 .busy-disabled:disabled{animation:defer-disabled-dimming .3s step-end}
 @keyframes defer-disabled-dimming{from,to{opacity:1}}
+
+.world-map button.unlocked,.legend-portal{background:#8963d3;border-color:#ba9aff;border-radius:3px}
+.world-map button.unlocked:hover:not(:disabled){background:#a688ff}
+#portal-count,#portal-note{color:#c4afff;font-size:11px;line-height:1.6}
+#portal-note,#find-portal{margin-bottom:10px}
+#find-portal,#older-saves,#start-older-saves{font-size:12px;padding:0 10px}
+#older-key{display:block;width:100%;margin-top:8px}
+#older-dialog label{font-size:12px}
+#older-dialog .dialog-actions{flex-wrap:wrap}
+#start-older-saves:not([hidden])+p{display:none}
+@media(max-width:700px){
+  .start-picker-footer:has(#start-older-saves:not([hidden])){gap:7px;flex-wrap:wrap}
+  .start-picker-footer #start-older-saves{flex:none}
+  #start-older-saves:not([hidden])~.dialog-actions{width:auto;flex:1;grid-template-columns:1fr auto;gap:7px}
+}

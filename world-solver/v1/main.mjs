@@ -256,7 +256,7 @@ function setModeUi() {
         ? "Time-slices a global portfolio of weighted A* searches. Every room attacks its nearest gems and undiscovered outlets without letting one difficult search monopolize the run."
         : mode === "row-astar"
           ? "Targets every unvisited standable tile on each reached vertical row. Gems and exits are incidental; floating floors dynamically extend the landscape, and exhausted rooms stay closed."
-      : "Randomly presses only ↑ → ↓ ←. A death immediately undoes that action; every 10,000 moves it teleports to a random reached room to escape softlocks.";
+      : "Randomly presses ↑ → ↓ ←. A death immediately undoes that action. Every 10,000 moves it teleports to a randomly chosen unlocked spiral.";
   elements.restart.textContent = search ? `Restart ${searchName()}` : "Restart at H×I";
 }
 

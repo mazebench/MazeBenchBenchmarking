@@ -1,8 +1,11 @@
 export const X_AXES = {
   moves: 'Moves', responses: 'Responses',
   input_tokens_uncached: 'Uncached input tokens', total_tokens: 'Total tokens',
-  cost_usd: 'Estimated API cost (USD)', thinking_ms: 'Weighted thinking time'
+  cost_usd: 'Estimated API cost (USD)', thinking_ms: 'Weighted thinking time',
+  weighted_time_ms: 'Total weighted time'
 };
+
+export const isTimeAxis = axis => axis === 'thinking_ms' || axis === 'weighted_time_ms';
 
 export const LOG_COST_MINIMUM = .1;
 export const RUN_CAP_LABEL = '200M total tokens or $2,000';
@@ -27,7 +30,11 @@ export function capRunHistory(series) {
   if (thinking.length > 1 && thinking.at(-1) === series.thinking.at(-1) && thinking.at(-1).moves === thinking.at(-2).moves) {
     thinking.pop();
   }
-  return {...series, performance, progress, thinking, capped:true};
+  const cutoff = performance.at(-1);
+  const runtime = (series.runtime || []).filter(point => point.moves <= moves && point.weighted_time_ms <= cutoff.weighted_time_ms);
+  if (runtime.length && (runtime.at(-1).weighted_time_ms < cutoff.weighted_time_ms || runtime.at(-1).moves < moves))
+    runtime.push(cutoff);
+  return {...series, performance, progress, thinking, runtime, capped:true};
 }
 
 export function logarithmicScale(maximum, divisions, minimum = 0) {
@@ -64,8 +71,8 @@ function boundaryPoint(before, after, x) {
 export function progressSeries(entry, axis, metric, minimum = 0) {
   if (!Object.hasOwn(X_AXES, axis) || !['gems','rooms'].includes(metric)) return emptySeries();
   const exactMoves = axis === 'moves' && Array.isArray(entry.series?.progress) && entry.series.progress.length > 0;
-  const thinking = axis === 'thinking_ms';
-  const source = exactMoves ? entry.series.progress : thinking ? entry.series?.thinking : entry.series?.performance;
+  const source = exactMoves ? entry.series.progress : axis === 'thinking_ms' ? entry.series?.thinking
+    : axis === 'weighted_time_ms' ? entry.series?.runtime : entry.series?.performance;
   const points = [];
   for (const sample of source || []) {
     if (!count(sample[axis]) || !count(sample[metric])) continue;
@@ -80,7 +87,7 @@ export function progressSeries(entry, axis, metric, minimum = 0) {
   const visible = firstVisible === -1 ? [] : compact.slice(firstVisible);
   const linePoints = start ? [start, ...visible] : visible;
   return {points:visible, linePoints, start, belowMinimum:compact.length > 0 && firstVisible === -1,
-    estimated:!exactMoves && !thinking && entry.series?.performance_estimated === true,
+    estimated:!exactMoves && !isTimeAxis(axis) && entry.series?.performance_estimated === true,
     checkpoints:!exactMoves};
 }
 

@@ -55,9 +55,27 @@ function supervisor(source, folder, mode, names) {
     if (node.type === 'FunctionDeclaration' && ['benchmarkResumePrompt', 'claudeContinuationPrompt', 'grokContinuationPrompt', 'continuation'].includes(node.id.name))
       return [node.body, '{ return continuePrompt; }'];
   };
-  if (folder === 'vision-providers') hooks.viewer = node =>
-    node.type === 'Literal' && node.value?.startsWith?.('The only native tool is view_file,') &&
-    [node, "'The only native tool is view_file for authenticated observation PNGs. Use the MCP tools described in the game prompt.'"];
+  // Vision inherits the original Antigravity supervisor. Validate against the
+  // current CLI inventory, then reuse that authenticated probe during launch.
+  if (folder === 'antigravity') hooks.selected = variable('selected',
+    '(await this.inspectAntigravity({ force: true })).models.find(entry => entry.id === spec.model)');
+  if (folder === 'vision-providers') hooks.readiness = (node, method) =>
+    method === 'launch' && node.type === 'CallExpression' && node.callee.property?.name === 'inspectAntigravity' &&
+    [node, 'this.inspectAntigravity()'];
+  if (folder === 'vision-providers') {
+    hooks.viewer = node => node.type === 'Literal' && node.value?.startsWith?.('The only native tool is view_file,') &&
+      [node, "'The only native tool is view_file for authenticated observation PNGs. Use the MCP tools described in the game prompt.'"];
+    hooks.instructions = node => node.type === 'Literal' && node.value?.includes?.('Every observation returns image_file') &&
+      [node, literals('\nUse view_file with AbsolutePath set to the exact board PNG path returned by the game. Only supplied images are readable.\n')];
+    hooks.images = variable('images', 'boardDirectory(home, true)');
+    hooks.initialize = (node, method) => method === 'launch' && node.type === 'ExpressionStatement' &&
+      node.expression?.type === 'AwaitExpression' && node.expression.argument.callee?.name === 'writeFile' &&
+      node.expression.argument.arguments[1]?.name === 'prompt' &&
+      [node, 'if (agy) initializeBoards(directory);\n    ' + source.slice(node.start, node.end)];
+  }
+  if (folder === 'antigravity') hooks.cleanup = (node, method) =>
+    method === 'delete' && node.type === 'ReturnStatement' && node.argument?.name === 'result' &&
+    [node, "if (metadata.observation_mode === 'vision' && metadata.integrity) removeBoardDirectory(home);\n    return result;"];
   if (folder === 'v1') Object.assign(hooks, {
     base: node => node.type === 'FunctionDeclaration' && node.id.name === 'buildBenchmarkPrompt' &&
       [node.body, '{ return gamePrompt({ ...options, tool_mode: ' + literals(mode) + ' }); }'],
@@ -67,7 +85,26 @@ function supervisor(source, folder, mode, names) {
     legacy: node => node.type === 'IfStatement' && node.consequent.expression?.callee?.object?.name === 'enabledTools' &&
       [node, "if (options.toolsEnabled) throw new Error('Legacy executor disabled in v1.2.');"]
   });
-  return "import { gamePrompt, continuePrompt } from '../v1/protocol.mjs';\n" + adapt(source, folder, hooks);
+  const viewer = folder === 'vision-providers' ? 'boardDirectory, initializeBoards' :
+    folder === 'antigravity' ? 'removeBoardDirectory' : null;
+  return "import { gamePrompt, continuePrompt } from '../v1/protocol.mjs';\n" +
+    (viewer ? "import { " + viewer + " } from '../v1/gemini-boards.mjs';\n" : '') + adapt(source, folder, hooks);
+}
+
+// Compile the numbered viewer into new releases only. The runner supplies
+// its trusted working directory, never a directory chosen by the model.
+function viewerPolicy(source) {
+  return "import { boardDirectory, verifyBoard, boardEventValidator } from '../v1/gemini-boards.mjs';\n" +
+    adapt(source, 'vision-providers/policy.mjs', {
+      directory: node => node.type === 'CallExpression' && node.callee.property?.name === 'join' &&
+        node.arguments[1]?.value === 'vision-images' && [node, 'boardDirectory(frozen.antigravity_home)'],
+      verify: node => node.type === 'FunctionDeclaration' && node.id.name === 'imageViewPath' &&
+        [node, 'function imageViewPath(input, images, directory) { return verifyBoard(input, images, directory); }'],
+      validator: node => node.type === 'VariableDeclarator' && node.id.name === 'base' && node.init.callee?.name === 'boundaryValidator' &&
+        [node, 'base = boundaryValidator(options), checkView = boardEventValidator(options)'],
+      view: node => node.type === 'CallExpression' && node.callee.name === 'imageViewPath' &&
+        [node, 'checkView(event.step_update)']
+    });
 }
 
 function entry(folder, mode) {
@@ -123,9 +160,10 @@ export function protocolAssets(root, mode) {
   const read = file => readFileSync(path.join(root, 'benchmarking', file), 'utf8');
   const assets = {};
   const put = (file, value) => { assets['benchmarking/' + file] = value; };
-  for (const file of ['protocol', 'server', 'projection', 'condition', 'boards', 'compact-storage', 'event-log']) put('v1/' + file + '.mjs', read('v1.2/' + file + '.mjs'));
-  // Bind storage only in the new installation. Shared gameplay/physics,
-  // signed old checkpoints, and the original journal writer stay untouched.
+  for (const file of ['protocol', 'server', 'projection', 'condition', 'compact-storage', 'event-log', 'gemini-boards']) put('v1/' + file + '.mjs', read('v1.2/' + file + '.mjs'));
+  put('vision-providers/policy.mjs', viewerPolicy(read('vision-providers/policy.mjs')));
+  // Only new installations opt into action recording. Old releases keep
+  // their pinned board decoders and checkpoint readers.
   const withStorage = (file, type, options = '{}') => read(file) +
     "\nimport { installCompactStorage } from '../../benchmarking/v1/compact-storage.mjs';\n" +
     'installCompactStorage(' + type + ', ' + options + ');\n';
@@ -135,11 +173,6 @@ export function protocolAssets(root, mode) {
     const file = world + '/v1/benchmark-runtime.mjs';
     assets[file] = withStorage('../' + file, type);
   }
-  put('v1/checkpoint-json.mjs', "import { hydrateBoards } from './boards.mjs';\n" +
-    adapt(read('v1/checkpoint-json.mjs'), 'checkpoint reader', {
-      state: node => node.type === 'CallExpression' && node.callee.name === 'readJournal' &&
-        [node, "readJournal(root, value.kind).then(data => value.kind === 'state' ? hydrateBoards(data) : data)"]
-    }));
   const integrity = read('v1/integrity.mjs');
   put('v1/integrity.mjs', "import { freezeCondition, verifyCondition } from './condition.mjs';\n" +
     adapt(integrity, 'integrity', {
@@ -156,6 +189,14 @@ export function protocolAssets(root, mode) {
     }));
   for (const folder of ['v1', 'vision', 'vision-providers', 'slotski', 'slotski-v2', 'worlds', 'worlds-v2'])
     put(folder + '/mcp-server.mjs', entry(folder, mode));
+  // Use the launcher's preset parser, including the effort suffix. Keep these
+  // changes in new releases so old vision manifests still verify byte-for-byte.
+  put('antigravity/status.mjs', "import { antigravityModels } from '../model-catalog/normalize.mjs';\n" +
+    adapt(read('antigravity/status.mjs'), 'Antigravity inventory', {
+      ids: node => node.type === 'VariableDeclaration' && node.declarations[0].id.name === 'ids' && [node, ''],
+      models: node => node.type === 'VariableDeclarator' && node.id.name === 'models' &&
+        [node.init, "antigravityModels(inventory?.stdout || '')"]
+    }));
   for (const folder of supervisors) {
     const file = folder + '/supervisor.mjs';
     put(file, supervisor(read(file), folder, mode, names));
@@ -187,6 +228,15 @@ export function protocolAssets(root, mode) {
       return [node, source.slice(node.start, cut.start) +
         '"Use the supplied game prompt and tool schemas. Native shell, JavaScript, file tools, web, skills, plugins, personal instructions and delegation are unavailable.", ""]'];
     };
+    if (folder === 'antigravity') {
+      // Pin the same CLI argument builder as ASCII in the signed vision policy.
+      const ascii = read('antigravity-v2/policy.mjs');
+      const args = parse(ascii, moduleOptions).body.find(node =>
+        node.type === 'ExportNamedDeclaration' && node.declaration?.id?.name === 'argumentsFor')?.declaration;
+      if (args?.type !== 'FunctionDeclaration') throw new Error('Missing Antigravity argument builder.');
+      hooks.arguments = node => node.type === 'FunctionDeclaration' && node.id.name === 'argumentsFor' &&
+        [node, ascii.slice(args.start, args.end)];
+    }
     put(policy, adapt(source, policy, hooks));
   }
   // Use the project-pinned ESM renderer dependency even in an isolated CLI HOME.

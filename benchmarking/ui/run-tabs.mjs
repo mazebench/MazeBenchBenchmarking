@@ -11,7 +11,7 @@ export function selectRunTab(name) {
   for (const panel of document.querySelectorAll("[data-run-panel]")) panel.hidden = panel.dataset.runPanel !== name;
   document.dispatchEvent(new CustomEvent("run-tab-change", { detail: name }));
 }
-for (const button of document.querySelectorAll("[data-run-tab]")) {
+export function bindRunTab(button) {
   button.addEventListener("click", () => selectRunTab(button.dataset.runTab));
   button.addEventListener("keydown", event => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -22,3 +22,4 @@ for (const button of document.querySelectorAll("[data-run-tab]")) {
     next.focus(); selectRunTab(next.dataset.runTab);
   });
 }
+for (const button of document.querySelectorAll("[data-run-tab]")) bindRunTab(button);

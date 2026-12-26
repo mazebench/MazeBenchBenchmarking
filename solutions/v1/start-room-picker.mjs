@@ -18,6 +18,21 @@ export function savedSolutionSummary(saved) {
   return {runs:routes.length,moves:routes.reduce((total,route)=>total+(route?.actions?.length||0),0)+(saved.draft?.actions?.length||0)};
 }
 
+// The default room has no suffix. Ignore active-room pointers and other keys.
+// Read only the selected project, since older saves can be large.
+export function olderProjectChoices(keys, fingerprint, world) {
+  const labels=new Map(world.rooms.map(room=>[room.fileName,room.position.join('×')]));
+  const choices=[];
+  for(const key of keys){
+    if(typeof key!=='string')continue;
+    const match=/^([a-f0-9]{64})(?::([^:]+))?$/i.exec(key);
+    if(!match||match[1]===fingerprint)continue;
+    const room=match[2]?(labels.get(match[2])||match[2]):'H×I';
+    choices.push({key,label:`${room} · ${match[1].slice(0,12)}`});
+  }
+  return choices.sort((a,b)=>a.label.localeCompare(b.label));
+}
+
 export function drawRoomPreview(canvas,choice,blocks,resolution=320) {
   const {room,start}=choice;
   canvas.width=resolution;canvas.height=resolution;

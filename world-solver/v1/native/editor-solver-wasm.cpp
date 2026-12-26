@@ -54,7 +54,7 @@ uint8_t g_editor_edge_directions[kEditorEdgeCapacity];
 int32_t g_editor_edge_count = 0;
 int32_t g_editor_latest_cell = -1;
 
-int32_t EditorGoalsOffset() { return g_editor_data->entity_count * 3; }
+int32_t EditorGoalsOffset() { return g_editor_data->state_rows * 3; }
 int32_t EditorLiftsOffset() { return EditorGoalsOffset() + 4; }
 int32_t EditorOrangeOffset() { return EditorLiftsOffset() + 4; }
 int32_t EditorParentOffset() { return EditorOrangeOffset() + 1; }
@@ -151,7 +151,7 @@ void EditorLoadNode(int32_t index, voxelbench::SearchNode* node) {
   node->coordinates = reinterpret_cast<int16_t (*)[3]>(source);
   node->collected_goals = EditorRead64(source + EditorGoalsOffset());
   node->lift_states = EditorRead64(source + EditorLiftsOffset());
-  node->orange_depth = source[EditorOrangeOffset()];
+  node->orange_word = source[EditorOrangeOffset()];
   node->authored_gates = (source[EditorFlagsOffset()] & kAuthoredGates) != 0;
   node->parent = 0;
   node->cost = static_cast<uint16_t>(EditorNodeCost(index));
@@ -161,7 +161,7 @@ void EditorLoadNode(int32_t index, voxelbench::SearchNode* node) {
 bool EditorCandidateEquals(int32_t index) {
   const uint16_t* source = EditorNode(index);
   int32_t cursor = 0;
-  for (int32_t entity = 0; entity < g_editor_data->entity_count; ++entity) {
+  for (int32_t entity = 0; entity < g_editor_data->state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       if (source[cursor++] != static_cast<uint16_t>(
           g_editor_data->candidate[entity][axis])) return false;
@@ -172,7 +172,7 @@ bool EditorCandidateEquals(int32_t index) {
   if (EditorRead64(source + EditorLiftsOffset()) !=
       g_editor_data->candidate_lift_states) return false;
   return source[EditorOrangeOffset()] ==
-      g_editor_data->candidate_orange_depth &&
+      g_editor_data->candidate_orange_word &&
       ((source[EditorFlagsOffset()] & kAuthoredGates) != 0) ==
           g_editor_data->candidate_authored_gates;
 }
@@ -288,7 +288,7 @@ uint32_t EditorInteractionCount(const voxelbench::SearchNode& parent) {
   }
   if ((g_editor_data->candidate_lift_states != parent.lift_states ||
        g_editor_data->candidate_authored_gates != parent.authored_gates ||
-       g_editor_data->candidate_orange_depth != parent.orange_depth) &&
+       voxelbench::WallDepthsChanged(g_editor_data, parent)) &&
       moved < kEditorInteractionCap) {
     ++moved;
   }
@@ -324,7 +324,7 @@ int32_t EditorStoreCandidate(
   const int32_t index = g_editor_node_count++;
   uint16_t* target = EditorNode(index);
   int32_t cursor = 0;
-  for (int32_t entity = 0; entity < g_editor_data->entity_count; ++entity) {
+  for (int32_t entity = 0; entity < g_editor_data->state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       target[cursor++] = static_cast<uint16_t>(
           g_editor_data->candidate[entity][axis]);
@@ -334,7 +334,7 @@ int32_t EditorStoreCandidate(
       g_editor_data->candidate_collected_goals);
   EditorWrite64(target + EditorLiftsOffset(),
       g_editor_data->candidate_lift_states);
-  target[EditorOrangeOffset()] = g_editor_data->candidate_orange_depth;
+  target[EditorOrangeOffset()] = g_editor_data->candidate_orange_word;
   EditorWrite32(target + EditorParentOffset(), parent);
   const uint32_t bucket = static_cast<uint32_t>(hash) & kEditorHashMask;
   EditorWrite32(target + EditorHashNextOffset(), g_editor_hash_heads[bucket]);
@@ -445,7 +445,7 @@ int32_t editor_solver_begin(
     return 0;
   }
   g_editor_data = voxelbench::Data(&g_search_workspace);
-  g_editor_state_words = g_editor_data->entity_count * 3 + 25;
+  g_editor_state_words = EditorFlagsOffset() + 1;
   g_editor_nodes = reinterpret_cast<uint8_t*>(
       (reinterpret_cast<uintptr_t>(&__heap_base) + 7u) & ~uintptr_t{7u});
   g_editor_count = count;
@@ -494,21 +494,21 @@ int32_t editor_solver_begin(
     g_editor_edge_seen[edge] = 0;
   }
   const voxelbench::SearchNode& root = g_editor_data->nodes[0];
-  for (int32_t entity = 0; entity < g_editor_data->entity_count; ++entity) {
+  for (int32_t entity = 0; entity < g_editor_data->state_rows; ++entity) {
     for (int32_t axis = 0; axis < 3; ++axis) {
       g_editor_data->candidate[entity][axis] = root.coordinates[entity][axis];
     }
   }
   g_editor_data->candidate_collected_goals = root.collected_goals;
   g_editor_data->candidate_lift_states = root.lift_states;
-  g_editor_data->candidate_orange_depth = root.orange_depth;
+  g_editor_data->candidate_orange_word = root.orange_word;
   g_editor_data->candidate_authored_gates = root.authored_gates;
   const uint64_t hash = voxelbench::HashState(
       g_editor_data->candidate,
-      g_editor_data->entity_count,
+      g_editor_data->state_rows,
       root.collected_goals,
       root.lift_states,
-      root.orange_depth,
+      root.orange_word,
       root.authored_gates);
   return EditorStoreCandidate(hash, kNoNode, 0, 0, 0) == 1 ? 1 : 0;
 }
@@ -591,10 +591,10 @@ int32_t editor_solver_run(int32_t maximum_expansions) {
           : parent_reward + interaction_delta;
       const uint64_t hash = voxelbench::HashState(
           g_editor_data->candidate,
-          g_editor_data->entity_count,
+          g_editor_data->state_rows,
           g_editor_data->candidate_collected_goals,
           g_editor_data->candidate_lift_states,
-          g_editor_data->candidate_orange_depth,
+          g_editor_data->candidate_orange_word,
           g_editor_data->candidate_authored_gates);
       const int32_t inserted = EditorStoreCandidate(
           hash,

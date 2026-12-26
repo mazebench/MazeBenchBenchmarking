@@ -23,14 +23,21 @@ bool TranslateSlopeMomentumObjects(
     bool player_moves_horizontally,
     bool& player_was_pushed,
     int32_t required_player_carrier,
-    MotionState* punch_state) {
+    MotionState* punch_state,
+    const Voxel* player_target) {
   player_was_pushed = false;
   int32_t punched_player_direction = -1;
   g_moving_objects_fell = false;
   for (int32_t object = 0; object < g_object_count; ++object) {
     g_fell_objects[object] = 0;
     g_object_redirected[object] = 0;
-    g_inherited_support_motion[object] = 0;
+    // Keep cargo momentum across independent clone proposals. The separate
+    // player push reads their settled momentum from MotionState. Reusing
+    // the scratch flags there could launch a rider with one foot on stone.
+    if (!ActiveWorkspace().clone_command_tick_active ||
+        !allow_downhill_contact_push || g_clone_command_moved[object] == 0) {
+      g_inherited_support_motion[object] = 0;
+    }
     g_component_objects[object] = 0;
     // This scratch array is not needed for component topology until the
     // later gravity pass, so retain each proposal's pre-slope direction here.
@@ -86,7 +93,7 @@ bool TranslateSlopeMomentumObjects(
           if (!VoxelDestinationIsInsideRoom(voxels[member], next_x, next_y, width, height)) continue;
           const int32_t occupant = FindVoxelAt(
               voxels, next_x, next_y, next_z, width, height);
-          if (occupant < 0 || occupant == player_index) continue;
+          if (occupant < 0 || IsSingletonPlayerVoxel(occupant, player_index)) continue;
           const int32_t other = allow_push
               ? DeliberatePushContactObject(
                     voxels, g_voxel_object[occupant], width, height)
@@ -95,7 +102,7 @@ bool TranslateSlopeMomentumObjects(
               g_mandatory_objects[other] != 0) {
             continue;
           }
-          if (g_object_falling[other] != 0) {
+          if (FallingObjectCanVacate(other)) {
             // A falling body vacates its source vertically; it must not be
             // recruited into the horizontal push closure.
             continue;
@@ -217,6 +224,10 @@ bool TranslateSlopeMomentumObjects(
             !ObjectProposalsSwap(voxels, first, second)) {
           continue;
         }
+        // Opposing reflections cannot swap or overwrite one another. A
+        // successful propagation must recruit a previously unturned body,
+        // so this pass terminates even between two facing slopes.
+        if (g_object_redirected[second] != 0) return false;
         g_object_direction[second] = g_object_direction[first];
         g_object_redirected[second] = 1;
         PrepareSlopeObjectProposal(
@@ -321,6 +332,55 @@ bool TranslateSlopeMomentumObjects(
             return false;
           }
         }
+      }
+    }
+  }
+
+  // A deliberate push must clear the player's destination. A long box can
+  // refill its own front cell with another member as the player climbs from
+  // beneath it. Independent clones and Ice proposals may block the player's
+  // advance only when they also leave the source cell available.
+  const Voxel& player = voxels[player_index];
+  Voxel resolved_target;
+  if (player_target != nullptr) {
+    const bool player_push = allow_push && !allow_downhill_contact_push;
+    const int32_t carrier = player_push
+        ? MovingPlayerCarrier(voxels, player_index, width, height) : -1;
+    if (carrier >= 0) {
+      resolved_target = player;
+      resolved_target.x += g_object_dx[carrier];
+      resolved_target.y += g_object_dy[carrier];
+      resolved_target.z += g_object_dz[carrier];
+      player_target = &resolved_target;
+    } else if (!allow_push && allow_downhill_contact_push) {
+      // The player follows a reflected leader. Resolve that turn here too,
+      // before permitting the leader to enter the player's source cell.
+      const int32_t contact = FindVoxelAt(
+          voxels, player_target->x, player_target->y, player_target->z, width, height);
+      const int32_t leader = contact < 0 ? -1 : g_voxel_object[contact];
+      if (leader >= 0 && g_mandatory_objects[leader] != 0 &&
+          g_object_redirected[leader] != 0) {
+        resolved_target = player;
+        resolved_target.x += g_object_dx[leader];
+        resolved_target.y += g_object_dy[leader];
+        resolved_target.z += SlopeVerticalDelta(
+            voxels, player, g_object_direction[leader], width, height);
+        player_target = &resolved_target;
+      }
+    }
+    // A direct player step commits to its endpoint even when the only
+    // other motion is autonomous. A sliding actor cannot claim it as well.
+    if (!allow_downhill_contact_push ||
+        MovingBodyTargetsCell(voxels, count, player.x, player.y, player.z, true)) {
+      const int32_t x = player_target->x;
+      const int32_t y = player_target->y;
+      const int32_t z = player_target->z;
+      if (!IsInsideRoom(x, y, width, height) ||
+          MovingBodyTargetsCell(voxels, count, x, y, z)) return false;
+      if (player_target == &resolved_target && !player_push) {
+        const int32_t occupant = FindVoxelAt(voxels, x, y, z, width, height);
+        if (occupant >= 0 && (g_voxel_object[occupant] < 0 ||
+            g_moving_objects[g_voxel_object[occupant]] == 0)) return false;
       }
     }
   }
@@ -431,16 +491,16 @@ bool TranslateSlopeMomentumObjects(
         g_object_dy[required_player_carrier] == 0))) {
     return false;
   }
-  AdvanceUnmovedGravityOneStep(
-      voxels,
-      count,
-      width,
-      height,
-      player_index,
-      representative_dx,
-      representative_dy,
-      player_moves_horizontally,
-      true);
+  // Gravity can be caught by incoming support. Only reserve the player's
+  // destination against other falls when that player moves horizontally.
+  const bool player_falls = player_target != nullptr &&
+      player_target->x == player.x && player_target->y == player.y;
+  if (!AdvanceUnmovedGravityOneStep(
+          voxels, count, width, height, player_index,
+          representative_dx, representative_dy, player_moves_horizontally,
+          true, player_falls ? nullptr : player_target)) {
+    return false;
+  }
 
   // A body can enter the space immediately above a source cell another body
   // vacates in this tick. It inherits that slippery support's direction on

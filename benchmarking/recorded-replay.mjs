@@ -110,9 +110,29 @@ export class RecordedReplayBuilder {
     }
     startRoom ||= from.fileName;
     const settledAt = timeline.times.at(-1) || timeline.duration;
-    clips.push({ ...pool.pack(timeline), start: duration, duration: timeline.duration, settledAt, center: roomCenter(world, from),
+    // A room edit can move or remove the spiral. Only changed portals need
+    // an override. Leave the shared initial world and old clips untouched.
+    const rooms = new Map(timeline.rooms.map(room => [label(room), room]));
+    const portals = {};
+    const asciiFrame = (tick, at) => {
+      const { room, camera, portal } = frames[tick];
+      const initial = rooms.get(room);
+      const changed = portal !== undefined && ['x', 'y', 'z'].some(k => portal?.[k] !== initial.portal?.[k]);
+      if (changed) portals[initial.fileName] = portal;
+      else delete portals[initial.fileName];
+      return { at, room, camera, ...(changed ? {portal} : {}) };
+    };
+    const asciiFrames = timeline.ticks.map((tick, i) => asciiFrame(tick, timeline.times[i]));
+    asciiFrames.push(asciiFrame(frames.length - 1, timeline.duration));
+    const packed = pool.pack(timeline);
+    if (Object.keys(portals).length) {
+      packed.portals = portals;
+      // A shared mesh cannot be reused with a different floor decal.
+      packed.scene = JSON.stringify([packed.scene, portals]);
+    }
+    clips.push({ ...packed, start: duration, duration: timeline.duration, settledAt, center: roomCenter(world, from),
       room: from.fileName, from: from.fileName, to: to.fileName, label: action.action, type: 'recorded', move, agentCamera,
-      asciiFrames: timeline.ticks.map((tick, i) => ({at: timeline.times[i], room: frames[tick].room, camera: frames[tick].camera})).concat({at: timeline.duration, room: frames.at(-1).room, camera: frames.at(-1).camera}),
+      asciiFrames,
       gemsBefore: previousGems, gemsAfter: action.totalGems || 0 });
     // Follow the signed count so historical runs keep their original rule.
     const earnedVisit = Number.isInteger(action.roomsVisited) ? action.roomsVisited > visited.size : !action.died;

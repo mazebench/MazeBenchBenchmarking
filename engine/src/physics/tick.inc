@@ -73,13 +73,16 @@ bool PlayerWillVacateForCloneCommand(
       return false;
     }
     if (include_command_component && dz != 0) return false;
+    // Both push probes must leave the player a legal foothold. With a
+    // component included, its own support cells may also be moving away.
     int32_t required_player_carrier = -1;
-    if (include_command_component) {
+    {
       const int32_t support = target_z == INT32_MIN ? -1 : FindVoxelAt(
           voxels, target_x, target_y, target_z - 1, width, height);
       const int32_t support_object = support >= 0 ? g_voxel_object[support] : -1;
       const bool support_stays = support >= 0 && support_object != object &&
-          (support_object < 0 || g_component_objects[support_object] == 0);
+          (support_object < 0 || !include_command_component ||
+           g_component_objects[support_object] == 0);
       if (!support_stays) {
         const int32_t current = player.z == INT32_MIN ? -1 : FindVoxelAt(
             voxels, player.x, player.y, player.z - 1, width, height);
@@ -295,7 +298,7 @@ bool AdvanceCloneCommandObjects(
         if (voxel.z == INT32_MIN) continue;
         const int32_t support = FindVoxelAt(
             voxels, voxel.x, voxel.y, voxel.z - 1, width, height);
-        if (support >= 0 && support != player_index &&
+        if (support >= 0 && !IsSingletonPlayerVoxel(support, player_index) &&
             g_voxel_object[support] != object &&
             !IsIceRole(voxels[support].role) &&
             voxels[support].role != kFloorRole) {
@@ -311,7 +314,7 @@ bool AdvanceCloneCommandObjects(
         const int32_t support_object = destination_support >= 0
             ? g_voxel_object[destination_support]
             : -1;
-        if (destination_support >= 0 && destination_support != player_index &&
+        if (destination_support >= 0 && !IsSingletonPlayerVoxel(destination_support, player_index) &&
             voxels[destination_support].role != kFloatingFloorRole &&
             support_object != object &&
             (support_object < 0 ||
@@ -373,6 +376,15 @@ bool AdvanceCloneCommandObjects(
     const bool player_rides_component = player_rider.object >= 0 &&
         MovingPlayerCarrier(voxels, player_index, width, height) == player_rider.object;
     const bool player_vacates = component_player_will_vacate || player_rides_component;
+    const bool check_player_target = slope_scene && component_player_will_vacate &&
+        !player_rides_component && g_voxel_object[player_index] < 0;
+    Voxel player_target = voxels[player_index];
+    if (check_player_target) {
+      player_target.z += DeliberateSlopeVerticalDelta(
+          voxels, voxels[player_index], direction, width, height, false);
+      player_target.x += dx;
+      player_target.y += dy;
+    }
     bool player_was_pushed = false;
     const bool moved = slope_scene
         ? TranslateSlopeMomentumObjects(
@@ -385,7 +397,8 @@ bool AdvanceCloneCommandObjects(
               false,
               true,
               player_vacates,
-              player_was_pushed)
+              player_was_pushed, -1, nullptr,
+              check_player_target ? &player_target : nullptr)
         : TranslateMovingObjects(
               voxels,
               count,
@@ -407,22 +420,10 @@ bool AdvanceCloneCommandObjects(
     QueueMovingActorLiftEntries(state, voxels, count, width, height);
     if (folded_side_lifts) FinishActorSideLiftEntry(
         state, voxels, count, width, height, true);
-    if (!player_was_pushed && player_rider.object >= 0 &&
-        g_moving_objects[player_rider.object] != 0) {
-      // A clone can climb a ramp during the initial input tick. Its player
-      // passenger must follow that exact 3D transform, rather than attempting
-      // a separate level step after the supporting clone has already moved.
-      const Voxel& player = voxels[player_index];
-      const Voxel& carrier = voxels[player_rider.member];
-      const int32_t target_x = player.x + carrier.x - player_rider.x;
-      const int32_t target_y = player.y + carrier.y - player_rider.y;
-      const int32_t target_z = player.z + carrier.z - player_rider.z;
-      const int32_t occupant = FindVoxelAt(
-          voxels, target_x, target_y, target_z, width, height);
-      if (IsInsideRoom(target_x, target_y, width, height) &&
-          (occupant < 0 || occupant == player_index) &&
-          MovePlayerWithRider(
-              voxels, player_index, player_rider, width, height)) {
+    // Use the carrier's committed displacement. A blocked slope continuation
+    // can clear its momentum before this point, even after it has moved.
+    if (!player_was_pushed && player_rider.object >= 0) {
+      if (MovePlayerWithRider(voxels, player_index, player_rider, width, height)) {
         state->player_gravity_armed = 1;
         BuildSpatialIndex(voxels, count, width, height);
       } else if (voxels[player_index].z != INT32_MIN &&
@@ -526,7 +527,10 @@ TickResult step_tick(
   const int64_t cell_count = static_cast<int64_t>(width) * height;
   if (voxels == nullptr || count < 0 || count > kVoxelCapacity || width <= 0 ||
       height <= 0 || cell_count > UINT32_MAX || direction < 0 || direction > 3 ||
-      state->version != kMotionStateVersion) {
+      state->version != kMotionStateVersion ||
+      state->direction < -1 || state->direction > 3 ||
+      state->phase < kMotionReady || state->phase > kMotionVacatedLift ||
+      state->tick < 0 || state->tick == INT32_MAX) {
     return TickResult::kInvalid;
   }
   if (state->phase == kMotionComplete) return TickResult::kComplete;
@@ -685,7 +689,7 @@ TickResult step_tick(
       phase = kMotionPlayerGates;
     }
     if (phase == kMotionComplete &&
-        OrangeMechanismsNeedTick(voxels, count, width, height)) {
+        OrangeMechanismsNeedTick(state, voxels, count, width, height)) {
       if (state->phase != kMotionOrangeMechanisms) {
         state->reserved[1] = static_cast<uint8_t>(phase);
       }
@@ -779,7 +783,8 @@ TickResult step_tick(
       state->player_falling = 0;
     } else {
       --player.z;
-      if (lower_support < 0 && previous_z < LowestOtherActiveZ(
+      if ((lower_support < 0 || SupportIsFalling(lower_support)) &&
+          previous_z < LowestOtherActiveZ(
               voxels, count, width, height, -1, player_index, false, true)) {
         // Keep the player visible until its top has passed below every other
         // active voxel. On the following unsupported step, advance once more
@@ -856,7 +861,7 @@ TickResult step_tick(
   // rows as ordinary standalone ticks.
   if (!initialized_this_call &&
       (state->phase == kMotionOrangeMechanisms ||
-       OrangeMechanismsNeedTick(voxels, count, width, height))) {
+       OrangeMechanismsNeedTick(state, voxels, count, width, height))) {
     const int32_t resume_phase = state->phase == kMotionOrangeMechanisms
         ? state->reserved[1]
         : state->phase;
@@ -1011,8 +1016,18 @@ TickResult step_tick(
         CapturePlayerRider(voxels, player_index, width, height);
     if (rider.object >= 0 ||
         (!horizontal_proposal_caught_falling_body &&
-         object_supported_by_player >= 0 && state->player_falling != 0)) {
+         object_supported_by_player >= 0 && state->player_falling != 0 &&
+         // A gate or wall can catch the player before this gravity step.
+         // The previous tick's falling flag must not drop cargo through them.
+         player_before_gravity.z != INT32_MIN &&
+         FindVoxelAt(voxels, player_before_gravity.x, player_before_gravity.y,
+                     player_before_gravity.z - 1, width, height) < 0)) {
       g_ignored_support_voxel = player_index;
+      // Grounded passengers remain solid even if an unrelated body falls.
+      if (rider.object >= 0 && object_supported_by_player >= 0) {
+        MarkObjectsForDeferredGravity(voxels, width, height, false);
+        if (g_object_falling[rider.object] == 0) g_ignored_support_voxel = -1;
+      }
     }
     SettleAllObjects(voxels, count, width, height);
     g_ignored_support_voxel = -1;
@@ -1084,7 +1099,9 @@ TickResult step_tick(
     }
     const bool gravity_continues =
         state->player_falling != 0 ||
-        ObjectsNeedGravityTick(voxels, count, width, height, false);
+        ObjectsNeedGravityTick(
+            voxels, count, width, height, false,
+            player_rode_falling_object ? rider.object : -1);
     if (!gravity_continues && state->reserved[0] == kResumeCommand) {
       state->reserved[0] = kResumeNothing;
       return store_and_finish(
@@ -1093,8 +1110,7 @@ TickResult step_tick(
     if (!gravity_continues && state->reserved[0] == kResumeObjectIce) {
       state->reserved[0] = kResumeNothing;
       RestoreMandatoryMomentum(state, voxels, width, height);
-      CancelConflictingLandedSlopeMomentum(
-          state, voxels, width, height);
+      CancelConflictingSlopeMomentum(state, voxels, width, height, true);
       if (MovingObjectsAreFullyOnIce(voxels, width, height)) {
         return store_and_finish(
             kMotionObjectIce, objects_advanced || player_advanced);
@@ -1128,6 +1144,9 @@ TickResult step_tick(
     }
     const bool slope_scene = SceneHasIceSlopes(
         voxels, count, width, height);
+    if (slope_scene && !punch_object_momentum) {
+      CancelConflictingSlopeMomentum(state, voxels, width, height, false);
+    }
     const bool directional_object_motion =
         slope_scene || punch_object_momentum;
     if (!directional_object_motion) {
@@ -1161,6 +1180,7 @@ TickResult step_tick(
     int32_t player_ice_dy = dy;
     int32_t player_ice_dz = 0;
     int32_t player_ice_leader_object = -1;
+    bool player_ice_can_advance = false;
     if (player_has_ice_momentum) {
       player_ice_direction = RedirectSlopeDirection(
           voxels,
@@ -1203,6 +1223,14 @@ TickResult step_tick(
               static_cast<uint8_t>(player_ice_direction);
         }
       }
+      // Ice under the player does not guarantee a vacancy. A trailing clone
+      // can use that cell only if the player's own destination is available
+      // or belongs to the same mandatory translation.
+      player_ice_can_advance =
+          IsInsideRoom(sliding_player.x + player_ice_dx,
+                       sliding_player.y + player_ice_dy, width, height) &&
+          (leader_voxel < 0 || (player_ice_leader_object >= 0 &&
+              g_mandatory_objects[player_ice_leader_object] != 0));
     }
     bool player_lift_pending = false;
     const auto advance_independent_player_ice = [&]() {
@@ -1226,7 +1254,21 @@ TickResult step_tick(
       state->direction = player_ice_direction;
       return true;
     };
-    g_ignored_support_voxel = player_index;
+    const bool player_vacates = player_ice_can_advance || player_vacates_vertically ||
+        (rider.object >= 0 && g_mandatory_objects[rider.object] != 0);
+    // A stationary player remains solid and continues to support its cargo,
+    // even while a different actor is still sliding on Ice.
+    g_ignored_support_voxel = player_vacates ? player_index : -1;
+    Voxel ice_target = voxels[player_index];
+    if (player_ice_can_advance) {
+      ice_target.x += player_ice_dx;
+      ice_target.y += player_ice_dy;
+      ice_target.z += player_ice_dz;
+    } else if (player_vacates_vertically) {
+      // A sliding stack cannot fill both a falling player's current cell
+      // and the cell it must drop into to make room for that stack.
+      --ice_target.z;
+    }
     bool player_was_pushed = false;
     const bool translated = directional_object_motion
         ? TranslateSlopeMomentumObjects(
@@ -1238,11 +1280,12 @@ TickResult step_tick(
               false,
               false,
               true,
-              player_has_ice_momentum || rider.object >= 0 ||
-                  player_vacates_vertically,
+              player_vacates,
               player_was_pushed,
               -1,
-              punch_object_momentum ? state : nullptr)
+              punch_object_momentum ? state : nullptr,
+              (player_ice_can_advance || player_vacates_vertically) &&
+                      !punch_object_momentum ? &ice_target : nullptr)
         : TranslateMovingObjects(
               voxels,
               count,
@@ -1252,10 +1295,9 @@ TickResult step_tick(
               object_dz,
               width,
               height,
-              true,
+              player_vacates,
               false,
-              player_has_ice_momentum || rider.object >= 0 ||
-                  player_vacates_vertically);
+              player_vacates);
     g_ignored_support_voxel = -1;
     if (!translated) {
       // A blocked clone/body spends its own proposal. The player's separate
@@ -1765,6 +1807,7 @@ TickResult step_tick(
         g_object_direction[object] = static_cast<uint8_t>(state->direction);
       }
     }
+    const Voxel player_target{target_x, target_y, target_z, player.role, player.generic_id};
     const bool object_translated = !diagonal_downhill_blocked &&
         !diagonal_has_stationary_object_support && (slope_scene
         ? TranslateSlopeMomentumObjects(
@@ -1778,7 +1821,7 @@ TickResult step_tick(
               false,
               true,
               player_was_pushed,
-              required_player_carrier)
+              required_player_carrier, nullptr, &player_target)
         : TranslateMovingObjects(
               voxels,
               count,
@@ -1920,6 +1963,9 @@ TickResult step_tick(
           SlopeObjectProposalEntersPlayerFromDifferentDirection(
               voxels, player_index, dx, dy, width, height);
       bool player_was_pushed = false;
+      // The player will enter this already validated cell below. Reserve
+      // its actual ramp elevation while simultaneous slides resolve.
+      const Voxel player_target{target_x, target_y, target_z, player.role, player.generic_id};
       const bool translated = !defer_until_player_vacates &&
           TranslateSlopeMomentumObjects(
               voxels,
@@ -1931,7 +1977,7 @@ TickResult step_tick(
               false,
               false,
               true,
-              player_was_pushed);
+              player_was_pushed, -1, nullptr, &player_target);
       if (translated) {
         const bool deferred = PromoteDeferredSlopeMomentum(
             voxels, player_index, width, height);

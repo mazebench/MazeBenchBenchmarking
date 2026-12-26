@@ -11,7 +11,7 @@ import { ConnectedWorldSessionV1 } from "../play/current/connected-world-session
 import { PlaySessionV1 } from "../play/current/play-session.mjs";
 import { DEFAULT_STEP_MS } from "../animations/v1/timeline.mjs";
 import { animateAsciiCommand } from "../animations/v1/ascii-playback.mjs";
-import { installRoomControlsV1 } from "../play/v1/room-controls.mjs";
+import { installPortalControls } from "./play-portal-controls.mjs";
 import { MoveSequencePlayer, parseMoveSequence } from "./move-sequence.mjs";
 import { installPlayGamepadControls } from "./play-gamepad.mjs";
 import { installGamepadPresentation } from "./gamepad-presentation.mjs";
@@ -170,6 +170,7 @@ function updateSeedOptions({ persist = true } = {}) {
 }
 
 function updateSession(summary) {
+  if (summary.visited || summary.portalUnlocked) markCurrentRoom(session.room);
   elements.gemCount.textContent = String(summary.gems);
   if (elements.roomMoves.value !== summary.roomMoves) {
     elements.roomMoves.value = summary.roomMoves;
@@ -222,10 +223,12 @@ function activateRoom(room) {
 }
 
 function openRoom(room) {
+  if (session.room && !session.canTeleport(room)) return;
   sequencePlayer.stop("Stopped: room changed");
   activateRoom(room);
   asciiRenderer.openRoom(room);
-  session.open(room);
+  if (!session.room) session.open(room);
+  else session.teleport(room);
 }
 
 function rotateCamera(direction) {
@@ -377,19 +380,16 @@ try {
     loadBrowserWorld((complete, total, phase) => updateLoadProgress(elements.loadProgress, complete, total, phase)),
     loadMazeBenchEngineV1()
   ]);
-  markCurrentRoom = installRoomControlsV1(
-    world,
-    elements.roomGrid,
-    openRoom
-  );
-  const requested = new URL(location.href).searchParams.get("room")?.toUpperCase() || "HXI";
-  currentRoom = world.rooms.find((room) => room.position.join("X") === requested) || world.rooms[0];
+  const params = new URL(location.href).searchParams;
+  const preview = params.get("preview") === "1";
+  const home = world.rooms.find(room => room.position.join("X") === "HXI") || world.rooms[0];
+  const requested = preview && params.get("room")?.toUpperCase();
+  currentRoom = (requested && world.rooms.find(room => room.position.join("X") === requested)) || home;
   roomWorld = createPlayWorldContext(world);
   updateLoadProgress(elements.loadProgress, 85, 100, "Drawing room");
   await paintLoadProgress();
   renderer = new PlayWorldRenderer(elements.canvas, roomWorld(currentRoom), { mode: "play" });
   installTruncateControls(document.getElementById("cutaway-controls"), renderer, { ghosts: true });
-  const params = new URL(location.href).searchParams;
   elements.seededGlyphs.checked = params.get("seededGlyphs") === "1";
   elements.asciiSeed.value = params.get("asciiSeed") || "1";
   asciiRenderer = new AsciiMazeRendererV2(
@@ -420,6 +420,7 @@ try {
     frameDelay: animationDelayMs
   });
   new ResizeObserver(() => renderer.resize()).observe(elements.canvas.parentElement);
+  markCurrentRoom = installPortalControls(world, elements.roomGrid, session, openRoom, preview);
   openRoom(currentRoom);
   setViewMode("3d");
   elements.viewToggle.disabled = false;

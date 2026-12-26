@@ -1,5 +1,5 @@
 // Adapted from MazeJam’s published leaderboard-progress.mjs.
-import {X_AXES, RUN_CAP_LABEL, LOG_COST_MINIMUM, progressSeries, linearPath, logarithmicScale} from './comparison-chart-data.mjs';
+import {X_AXES, RUN_CAP_LABEL, LOG_COST_MINIMUM, progressSeries, linearPath, logarithmicScale, isTimeAxis} from './comparison-chart-data.mjs';
 import {gemMarker} from './gem-comparison-markers.mjs';
 import {layoutEndLabels} from './gem-comparison-data.mjs';
 import {formatLevelDuration} from './ice-level-timings.mjs';
@@ -46,11 +46,11 @@ export function renderProgressChart({host, legend, notice, entries, axis, metric
   host.replaceChildren();
   legend.replaceChildren();
   const costAxis = axis === 'cost_usd';
-  const thinkingAxis = axis === 'thinking_ms';
+  const timeAxis = isTimeAxis(axis);
   const minimum = logX && costAxis ? LOG_COST_MINIMUM : 0;
-  const axisNumber = costAxis ? value => dollars.format(value) : thinkingAxis ? formatLevelDuration : number;
+  const axisNumber = costAxis ? value => dollars.format(value) : timeAxis ? formatLevelDuration : number;
   const axisTick = costAxis ? value => (minimum && value < 1 ? dollars.format(value) : compactDollars.format(value))
-    : thinkingAxis ? timeTick : value => compact.format(value);
+    : timeAxis ? timeTick : value => compact.format(value);
   const metricLabel = metric === 'gems' ? 'Gems' : 'Rooms';
   const series = entries.map(entry => ({entry, ...progressSeries(entry, axis, metric, minimum)}));
   const available = series.filter(s => s.linePoints.length), missing = series.filter(s => !s.linePoints.length);
@@ -58,12 +58,14 @@ export function renderProgressChart({host, legend, notice, entries, axis, metric
   const capped = entries.filter(entry => entry.series?.capped).length;
   const noHistory = missing.length - belowMinimum;
   const estimated = available.some(s => s.estimated);
+  const elapsedOnly = axis === 'weighted_time_ms' ? available.filter(s => s.entry.series.runtime_kind === 'elapsed') : [];
   const missingReason = s => s.belowMinimum ? `Cost below ${axisNumber(minimum)}`
     : s.entry.series?.unavailable?.[axis] || 'History unavailable';
   notice.textContent = [
     noHistory ? `${noHistory} ${noHistory === 1 ? 'run has' : 'runs have'} no usable ${costAxis ? 'cost' : X_AXES[axis].toLowerCase()} history.` : '',
     belowMinimum ? `${belowMinimum} ${belowMinimum === 1 ? 'run is' : 'runs are'} below ${axisNumber(minimum)}.` : '',
     capped ? `${capped} ${capped === 1 ? 'run' : 'runs'} capped at ${RUN_CAP_LABEL}.` : '',
+    elapsedOnly.length ? `No start/stop records for ${elapsedOnly.map(s => name(s.entry.model)).join(', ')}. Their times may include downtime.` : '',
     estimated ? 'Est. = estimated history.' : ''
   ].filter(Boolean).join(' ');
   notice.hidden = !notice.textContent;
@@ -91,8 +93,8 @@ export function renderProgressChart({host, legend, notice, entries, axis, metric
   const pad = {left:mobile ? 40 : 52, right:Math.max(...labels.map(label => label.width)) + 28, top:38, bottom:64};
   const xMax = Math.max(...available.map(s => s.linePoints.at(-1).x));
   const xDivisions = mobile ? 3 : 5;
-  const xUnit = !thinkingAxis ? 1 : logX || xMax < 60_000 ? 1000 : xMax < 3_600_000 ? 60_000 : 3_600_000;
-  const xScale = logX ? logarithmicScale(xMax / xUnit, xDivisions, minimum) : scale(xMax / xUnit, xDivisions, !costAxis && !thinkingAxis);
+  const xUnit = !timeAxis ? 1 : logX || xMax < 60_000 ? 1000 : xMax < 3_600_000 ? 60_000 : 3_600_000;
+  const xScale = logX ? logarithmicScale(xMax / xUnit, xDivisions, minimum) : scale(xMax / xUnit, xDivisions, !costAxis && !timeAxis);
   const axisCaption = logX ? `${X_AXES[axis]} (log scale)` : X_AXES[axis];
   const yScale = scale(Math.max(fullRange ? (metric === 'gems' ? 100 : 256) : 0,
     ...available.flatMap(s => s.linePoints.map(p => p.y))), 4, true);

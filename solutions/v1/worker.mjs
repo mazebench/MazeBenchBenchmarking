@@ -27,7 +27,7 @@ self.onmessage=({data})=>{
         value=await imported.importJSON(payload.json,(done,total)=>progress({restoring:true,done,total}),{allowWorldChange:payload.allowWorldChange===true,allowEngineChange:payload.allowEngineChange===true});
         model=imported;
       }
-      else if(type==='resume')value={snapshot:model.resume(payload.id),message:'Room reset to this spawn. Collected gems stay collected.'};
+      else if(type==='resume')value={snapshot:model.resume(payload.id),message:'Spawn restored. Collected gems stay collected.'};
       else if(type==='search'){
         cancelled=false;
         const options={maximumNodes:payload.maximumNodes??20000,maximumMs:payload.maximumMs??60000,onProgress:progress,cancelled:()=>cancelled};
@@ -58,7 +58,7 @@ self.onmessage=({data})=>{
         value=type==='export'?{...model.export(),fullSolution}:fullSolution;
       }
       else throw new Error('Unknown Solutions action.');
-      self.postMessage({id,type:'complete',value,saved:['move','undo','clear-runs','import','resume','search','restore','new-solution'].includes(type)?model.save():null});
+      self.postMessage({id,type:'complete',value,saved:['move','undo','clear-runs','import','resume','search','new-solution'].includes(type)?model.save():null});
     }catch(error){self.postMessage({id,type:'error',error:error.message||String(error),code:error.code});}
   });
 };

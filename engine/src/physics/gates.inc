@@ -16,15 +16,16 @@ bool PlayerGateShouldBeRaised(
     int32_t width,
     int32_t height) {
   const Voxel& gate = voxels[gate_index];
-  bool same_level_block = false;
+  // An occupied plate cannot rise, even if a second actor or a rider one
+  // level higher would normally activate it. Keep search restoration in sync.
   for (int32_t index = 0; index < count; ++index) {
     const Voxel& candidate = voxels[index];
-    if (!PlayerGateBlockingActor(candidate.role) ||
+    if ((!PlayerGateBlockingActor(candidate.role) && !IsPlayerGateTrigger(candidate.role)) ||
         !IsInsideRoom(candidate.x, candidate.y, width, height)) {
       continue;
     }
-    same_level_block |= candidate.x == gate.x && candidate.y == gate.y &&
-        candidate.z == gate.z;
+    if (candidate.x == gate.x && candidate.y == gate.y &&
+        candidate.z == gate.z) return false;
   }
   for (int32_t index = 0; index < count; ++index) {
     const Voxel& actor = voxels[index];
@@ -40,11 +41,8 @@ bool PlayerGateShouldBeRaised(
         (delta_y < 0 ? -delta_y : delta_y);
     const int64_t height_above_gate =
         static_cast<int64_t>(actor.z) - gate.z;
-    const bool overlaps_lowered_plate =
-        distance == 0 && height_above_gate == 0;
     if (distance <= 1 && height_above_gate >= 0 &&
-        height_above_gate <= 1 && !overlaps_lowered_plate &&
-        (height_above_gate != 0 || !same_level_block)) {
+        height_above_gate <= 1) {
       return true;
     }
   }

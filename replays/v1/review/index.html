@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Solution review · MazeBench</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../../../render/v1/visual-effects.css">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="top">
+    <svg viewBox="0 0 32 32" width="31" height="31" fill="none" stroke="currentColor" stroke-width="3.3" aria-hidden="true">
+      <path d="M12 4H4v24h16V12h-8v8m16 8V4H20"/>
+    </svg>
+    <h1>Solution review</h1>
+    <span id="version" hidden></span>
+    <button id="info">About these runs</button>
+    <a id="cuts" href="./?filter=cuts&amp;hide=reviewed">Top 10</a>
+    <a id="guide" href="guide.html">Walkthrough ↗</a>
+    <a id="paths" href="guide.html?paths=1" hidden>Room paths ↗</a>
+    <button id="check-saved" hidden>Check saved room</button>
+    <div class="push progress"><progress id="progress" value="0"></progress><span id="count"></span></div>
+    <button id="export">Export notes</button>
+  </header>
+  <div id="loading" role="status">Loading room comparisons…</div>
+  <main hidden>
+    <aside>
+      <div class="filters">
+        <div class="section"><strong>Rooms</strong><span id="total"></span>
+          <select id="order" aria-label="Room order" class="push">
+            <option value="gain">Biggest gains</option><option value="grid">Grid order</option>
+          </select>
+        </div>
+        <input id="search" type="search" placeholder="Find room, e.g. LxA" aria-label="Find room">
+        <select id="filter" aria-label="Filter rooms">
+          <option value="all">All rooms</option>
+          <option value="cuts">Top 10 long-room cuts</option>
+          <option value="skips">Skipped rooms</option>
+          <option value="matched">Shorter matched routes</option>
+          <option value="board">Faster on changed boards</option>
+          <option value="entry">Faster via other entrances</option>
+          <option value="missed" hidden>Original route misses</option>
+          <option value="changed" hidden>Changed original routes</option>
+          <option value="other">Other approaches</option>
+          <option value="gems">Gem rooms</option>
+          <option value="early">Locked jumps</option>
+          <option value="marks">Annotated rooms</option>
+          <option value="todo">Unreviewed</option>
+          <option value="flags">Flagged</option>
+          <option value="done">Reviewed</option>
+        </select>
+        <label class="hide-reviewed"><input type="checkbox" id="hide-reviewed"> Hide reviewed</label>
+      </div>
+      <nav aria-label="Room list" id="rooms"></nav>
+      <p class="hint" id="comparison-hint">Savings compare matching entrances, boards, pickups and exits.</p>
+    </aside>
+    <section class="detail">
+      <div class="section room-heading">
+        <button id="previous" aria-label="Previous room">‹</button>
+        <h2 id="room"></h2>
+        <button id="next" aria-label="Next room">›</button>
+        <select id="goal" aria-label="Compare objective"></select>
+        <button id="flag" class="push" aria-pressed="false">⚑ Flag</button>
+        <button id="done" class="primary">Review &amp; next</button>
+      </div>
+      <div id="scores" aria-label="Select run to compare"></div>
+      <div id="check" class="section" hidden>
+        <span id="check-result"></span>
+        <button id="check-replay" class="push" hidden>Replay original moves here</button>
+        <button id="check-step" hidden>First changed step</button>
+        <button id="check-next" hidden>Next miss</button>
+      </div>
+      <div class="section context"><span id="match"></span><a id="same-path" hidden>Check local paths ↗</a><span class="push" id="instructions">Drag to orbit · Q / E to zoom</span></div>
+      <div class="boards">
+        <article id="left" aria-label="Canonical replay"></article>
+        <article id="right" aria-label="Comparison replay"></article>
+      </div>
+      <div class="section controls">
+        <button id="home" aria-label="Restart both visits" title="Restart both visits">↺</button>
+        <button id="back" aria-label="Step both back">−1</button>
+        <button id="play" class="primary">Play both</button>
+        <button id="forward" aria-label="Step both forward">+1</button>
+        <select title="Playback speed" id="speed" aria-label="Playback speed">
+          <option>0.25×</option><option>0.5×</option><option selected>1×</option><option>2×</option>
+          <option>4×</option><option>8×</option><option>16×</option>
+        </select>
+        <button id="difference">First difference</button>
+        <button id="finish">See objective</button>
+        <button class="push" id="reset-view">Reset view</button>
+      </div>
+      <div class="notes">
+        <label for="note">Room notes</label><input type="text" id="note" placeholder="What should change?">
+        <span id="saved" role="status"></span>
+      </div>
+    </section>
+  </main>
+  <template id="board">
+    <div class="run-heading">
+      <strong class="name"></strong>
+      <div class="route-nav">
+        <button class="earlier" aria-label="Previous visit in this run">‹</button>
+        <select class="visits" aria-label="Select visit"></select>
+        <button class="later" aria-label="Next visit in this run">›</button>
+      </div>
+    </div>
+    <div class="stage"><canvas></canvas><div class="load" role="status"></div></div>
+    <div class="transport">
+      <div class="section">
+        <button class="single" aria-label="Play this visit">▶</button>
+        <input type="range" class="seek" aria-label="Seek visit" min="0" max="1" value="0" step="any">
+        <span class="action"></span>
+        <span class="step"></span>
+      </div>
+      <div class="section facts">
+        <label>Command <input class="command" type="number" step="1" min="0"></label>
+        <span class="outcome push"></span>
+      </div>
+      <div class="marks"></div>
+    </div>
+  </template>
+  <dialog id="saved-room">
+    <form method="dialog"><button>Close</button></form>
+    <h2 id="saved-title"></h2>
+    <div id="saved-outcome" aria-live="polite"></div>
+  </dialog>
+  <dialog id="sources">
+    <form method="dialog"><button>Close</button></form>
+    <h2>About these runs</h2>
+    <div id="runs"></div>
+    <p>Each route starts at the actual landing. The count runs from there to the selected gem or to the first move into the next room. Above each board, pick any visit to the room or use the arrows to follow that run across rooms and jumps.</p>
+    <p>A matched route requires the same landing, local physics state and gem pickups. Physical entrances must come from the same room. A fresh spiral always restores its authored board. Exits also require the same destination and landing board. Only those comparisons contribute to the room list’s move savings.</p>
+    <p>Historical playback continues through jumps that would be locked under the spiral rule. Later routes can still show useful puzzle mechanics. They alone cannot establish that the approach is legal in today's world.</p>
+    <p>Command numbers start at one. The initial position is zero. Space toggles playback, ← and → step both boards, and dragging a timeline seeks one board. This browser keeps room notes, flags and reviews across walkthroughs on this address.</p>
+    <p id="hashes"></p>
+  </dialog>
+  <script type="module" src="./main.mjs"></script>
+</body>
+</html>

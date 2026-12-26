@@ -262,7 +262,8 @@ bool TranslateSlopeMomentumObjects(
     bool player_moves_horizontally,
     bool& player_was_pushed,
     int32_t required_player_carrier = -1,
-    MotionState* punch_state = nullptr);
+    MotionState* punch_state = nullptr,
+    const Voxel* player_target = nullptr);
 
 // Several pass-through fixtures may deliberately share a voxel. An overlap
 // is not an ordering rule: incompatible lifts cancel instead of allowing the

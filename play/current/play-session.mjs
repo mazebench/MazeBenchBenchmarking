@@ -1,4 +1,5 @@
 import { clonePlayState as cloneState } from "./presentation-identity.mjs";
+import { hasUnlockedPortal, unlockPortal } from "./room-portals.mjs";
 import { countActiveRoleV1, engineStatesEqualV1 } from "../../engine/current/adapter.mjs";
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -7,9 +8,13 @@ const MOVE_LETTERS = { up: "U", down: "D", left: "L", right: "R" };
 export const DEFAULT_PLAY_FRAME_DELAY_MS = 20;
 
 export class PlaySessionV1 {
+  #blocksById;
+
   constructor(engine, definitions, callbacks = {}) {
     this.engine = engine;
     this.definitions = definitions;
+    this.#blocksById = definitions instanceof Map ? definitions
+      : new Map((definitions || []).map(block => [block.id, block]));
     this.onFrame = callbacks.onFrame || (() => {});
     this.onChange = callbacks.onChange || (() => {});
     this.onRoomChange = callbacks.onRoomChange || (() => {});
@@ -26,11 +31,43 @@ export class PlaySessionV1 {
     this.roomMoves = "";
     this.history = [];
     this.queue = [];
+    this.pendingMove = null;
     this.running = false;
     this.generation = 0;
+    this.unlockedPortals = {};
+    this.visitedRooms = new Set();
   }
 
+  // Opening a world (or an isolated author preview) starts a new playthrough.
+  // The room picker must use teleport(), including for the active room.
   open(room) {
+    this.unlockedPortals = {};
+    this.visitedRooms.clear();
+    this.#beginVisit(room);
+  }
+
+  canTeleport(room) {
+    return hasUnlockedPortal(this.unlockedPortals, room);
+  }
+
+  teleport(room) {
+    if (!this.canTeleport(room)) return false;
+    this.#beginVisit(room);
+    return true;
+  }
+
+  #settleVisit() {
+    const player = this.state.objects.find(object =>
+      object.x >= 0 && object.y >= 0 && object.x < this.state.width && object.y < this.state.height &&
+      this.#blocksById.get(object.blockId)?.roleId === "player");
+    if (!player) return {};
+    const visited = !this.visitedRooms.has(this.room.fileName);
+    this.visitedRooms.add(this.room.fileName);
+    const portalUnlocked = unlockPortal(this.unlockedPortals, this.room, player);
+    return { visited, portalUnlocked };
+  }
+
+  #beginVisit(room) {
     this.animationController?.abort();
     this.pendingMove = null;
     this.generation += 1;
@@ -42,7 +79,7 @@ export class PlaySessionV1 {
     this.history.length = 0;
     this.queue.length = 0;
     this.running = false;
-    this.publish();
+    this.publish(this.#settleVisit());
     this.onFrame(this.state, this.room);
   }
 
@@ -51,6 +88,12 @@ export class PlaySessionV1 {
     const state = this.state;
     const snapshot = this.capturePresentation?.();
     this.animationController?.abort();
+    // An intermediate animation frame may already have changed the camera's
+    // room. Reset belongs to the last committed visit, never that frame.
+    if (this.pendingMove && this.pendingMove.room !== this.room) {
+      this.room = this.pendingMove.room;
+      this.onRoomChange(this.room);
+    }
     this.pendingMove = null;
     const generation = ++this.generation;
     this.state = cloneState(this.initialState);
@@ -87,21 +130,24 @@ export class PlaySessionV1 {
     if (!pending && !this.history.length) return false;
     this.animationController?.abort();
     this.generation += 1;
-    const previous = pending || this.history.pop();
+    this.queue.length = 0;
+    this.running = false;
+    this.#restoreMove(pending || this.history.pop());
+    this.publish({ undone: true });
+    this.onFrame(this.state, this.room);
+    return true;
+  }
+
+  #restoreMove(previous) {
     this.pendingMove = null;
     this.state = cloneState(previous.state);
     this.initialState = cloneState(previous.initialState);
     this.moves = previous.moves;
     this.roomMoves = previous.roomMoves;
-    this.queue.length = 0;
-    this.running = false;
     if (previous.room !== this.room) {
       this.room = previous.room;
       this.onRoomChange(this.room);
     }
-    this.publish({ undone: true });
-    this.onFrame(this.state, this.room);
-    return true;
   }
 
   move(direction) {
@@ -120,11 +166,11 @@ export class PlaySessionV1 {
   }
 
   get gemCount() {
-    return this.state ? countActiveRoleV1(this.state, this.definitions, "goal") : 0;
+    return this.state ? countActiveRoleV1(this.state, this.#blocksById, "goal") : 0;
   }
 
   get playerCount() {
-    return this.state ? countActiveRoleV1(this.state, this.definitions, "player") : 0;
+    return this.state ? countActiveRoleV1(this.state, this.#blocksById, "player") : 0;
   }
 
   publish(extra = {}) {
@@ -155,7 +201,11 @@ export class PlaySessionV1 {
           roomMoves: this.roomMoves,
           room: this.room
         };
+        // Even instant playback may await a connected-room simulation.
+        // Undo cancels that input before touching a committed history entry.
+        this.pendingMove = previous;
         this.publish();
+        if (runGeneration !== this.generation) return;
         const commandRoom = this.room;
         const simulation = await this.resolveCommand(
           this.state,
@@ -166,15 +216,12 @@ export class PlaySessionV1 {
         if (runGeneration !== this.generation) return;
         const instant = this.frameDelay === 0;
         const finalRoom = simulation.room || commandRoom;
-        if (!instant) {
-          this.pendingMove = previous;
-          this.publish();
-        }
         const presentFrame = frame => {
-          if (runGeneration !== this.generation) return;
+          if (runGeneration !== this.generation || this.pendingMove !== previous) return;
           if (frame.room !== this.room) {
             this.room = frame.room;
             this.onRoomChange(this.room);
+            if (runGeneration !== this.generation) return;
           }
           this.state = frame.state;
           this.onFrame(this.state, this.room);
@@ -201,11 +248,11 @@ export class PlaySessionV1 {
           if (!instant) await wait(this.frameDelay);
         }
         if (runGeneration !== this.generation) return;
-        this.pendingMove = null;
         this.state = simulation.final;
         if (finalRoom !== this.room) {
           this.room = finalRoom;
           this.onRoomChange(this.room);
+          if (runGeneration !== this.generation) return;
         }
         if (finalRoom !== commandRoom) {
           this.initialState = cloneState(simulation.final);
@@ -213,8 +260,9 @@ export class PlaySessionV1 {
         if (animated) this.onFrame(this.state, this.room, {
           animated: true, preserveCameraPosition: Boolean(animated.preserveCameraPosition)
         });
+        if (runGeneration !== this.generation) return;
         if (finalRoom !== commandRoom ||
-            !engineStatesEqualV1(previous.state, simulation.final, this.definitions)) {
+            !engineStatesEqualV1(previous.state, simulation.final, this.#blocksById)) {
           this.history.push(previous);
           if (this.history.length > 256) this.history.shift();
           this.moves += 1;
@@ -222,13 +270,19 @@ export class PlaySessionV1 {
           // belongs to the room we left, not the new room's replayable sequence.
           this.roomMoves = finalRoom === commandRoom ? previous.roomMoves + MOVE_LETTERS[direction] : "";
         }
-        this.publish({ cycle: simulation.cycle });
+        this.pendingMove = null;
+        this.publish({ cycle: simulation.cycle, ...(!simulation.cycle && this.#settleVisit()) });
         if (this.playerCount < 1) this.queue.length = 0;
       }
     } catch (error) {
       if (runGeneration !== this.generation) return;
       this.queue.length = 0;
-      this.publish({ error: error?.message || "engine/v1 command failed." });
+      if (this.pendingMove) {
+        this.animationController?.abort();
+        this.#restoreMove(this.pendingMove);
+        this.onFrame(this.state, this.room);
+      }
+      this.publish({ error: error?.message || "Engine command failed." });
     } finally {
       if (runGeneration === this.generation) {
         this.pendingMove = null;

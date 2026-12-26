@@ -4,6 +4,16 @@ import { normalizeOrangeWallFrame } from "../../apps/web/app/orangeWalls.mjs";
 import { rotateVoxelsClockwise } from "../../apps/web/app/worldBounds.mjs";
 import { project, blocksById, simulateFrames, frameDifference } from "./helpers/project-engine.mjs";
 
+test("authored frames compare overlapping sensors by count and orientation", () => {
+  const world = { width: 4, height: 4 };
+  const blockId = project.blocks.find(block => block.roleId === "orange-button").id;
+  const top = { x: 1, y: 1, z: 1, blockId, variantId: 0 };
+  const side = { ...top, variantId: 2 };
+  const difference = frameDifference([top, top, side], [top, side, side], world);
+  assert.deepEqual(difference.missing, [top]);
+  assert.deepEqual(difference.unexpected, [side]);
+});
+
 // These use the author's frames as the oracle. Reordering storage must never
 // change a simultaneous contact graph, mechanism priority, or cycle interval.
 for (const arrangement of ["reversed", "interleaved"]) {

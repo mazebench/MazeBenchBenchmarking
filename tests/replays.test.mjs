@@ -107,6 +107,8 @@ test("ASCII follows the player through slide crossings and explicit room resets"
 test("room commands restore the authored player, preserve collected gems, and tween the camera", async () => {
   const source = world([room([...floor(), cell("player", 2), cell("gem", 3)]), room([...floor(), cell("player", 5)], 1)]);
   const movie = await compileReplay(engine, source, parseReplay("R room IxI room HxI R"));
+  assert.deepEqual(movie.legacyJumps, [{ command: 2, room: "I×I" }]);
+  assert.match(movie.notice, /locked portals.*command 2/);
   assert.equal(movie.gems.length, 1);
   assert.equal(movie.clips.at(-1).gemsAfter, 1, "a gem is never collected twice after room reset");
   const jump = movie.clips[1];
@@ -122,6 +124,16 @@ test("room commands restore the authored player, preserve collected gems, and tw
   const players = reset.tracks.filter(track => track.block.roleId === "player").map(track => sampleTrack(track, 250));
   assert.deepEqual(players.filter(player => player.opacity > 0).map(player => player.x), [2]);
   assert.equal(reset.tracks.filter(track => track.block.roleId === "goal" && track.initialOpacity).length, 0);
+});
+
+test("legacy jumps never prove a start, but walking onto it does", async () => {
+  const source = world([room([...floor(), cell("player", 7)]), room([...floor(), cell("player", 1)], 1)]);
+  const movie = await compileReplay(engine, source, parseReplay("R room IxI room IxI L R room IxI"));
+  assert.deepEqual(movie.legacyJumps.map(jump => jump.command), [2, 3]);
+  const legal = await compileReplay(engine, source, parseReplay("RR room IxI room HxI"));
+  assert.deepEqual(legal.legacyJumps, []);
+  assert.equal(legal.notice, "");
+  assert.throws(() => parseReplay("constructor"), /Unknown command/);
 });
 
 test("explicit room resets tween displaced boxes home, including a jump back to the same room", async () => {

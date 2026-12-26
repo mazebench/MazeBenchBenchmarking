@@ -6,7 +6,7 @@ import { verifyRunIntegrity, assertRunConfiguration, verifyCheckpoint } from '..
 import { safeReadFile } from '../v1/safe-files.mjs';
 import { buildCodexArguments, assertHardenedCodexArguments, verifyDirectToolModelCatalog } from '../v1/supervisor.mjs';
 export async function visionRuntimeHashes(root){
-  const files=[];
+  const files=['render/portal-spiral.mjs'];
   async function walk(relative){for(const entry of await readdir(path.join(root,relative),{withFileTypes:true})){
     if(entry.isSymbolicLink())throw new Error('Vision runtime cannot contain symbolic links.');
     const file=relative+'/'+entry.name;if(entry.isDirectory())await walk(file);else if(/\.(mjs|js|glb|html|md)$/.test(file))files.push(file);

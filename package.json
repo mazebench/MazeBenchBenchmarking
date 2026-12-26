@@ -6,6 +6,8 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "review:solutions": "node scripts/review-solutions.mjs",
+    "audit:routes": "node scripts/audit-room-routes.mjs",
     "setup:deepseek": "node scripts/setup-deepseek.mjs",
     "setup:deepseek-anthropic": "python3 scripts/setup-deepseek-anthropic.py",
     "setup:deepseek-chatgpt": "node scripts/setup-deepseek-chatgpt.mjs",

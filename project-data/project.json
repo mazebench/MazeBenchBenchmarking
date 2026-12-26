@@ -497,6 +497,13 @@
     },
     {
       "collapsed": false,
+      "id": "orange-wall-review",
+      "locked": false,
+      "name": "Wall review",
+      "parentId": "orange-walls"
+    },
+    {
+      "collapsed": false,
       "id": "multiple-buttons",
       "locked": false,
       "name": "many buttons",
@@ -25202,6 +25209,33 @@
       "file": "regression-mxa-lowered-fixture-overlap.json"
     },
     {
+      "id": "regression-mxa-folded-lift-corner",
+      "name": "M×A move 15 • Folded lift stays on the ledge",
+      "groupTagId": "engine-regressions",
+      "tagIds": [
+        "engine-regressions-support"
+      ],
+      "file": "regression-mxa-folded-lift-corner.json"
+    },
+    {
+      "id": "regression-mxa-lift-offset-rider",
+      "name": "M×A • Corner contact leaves the cube in place",
+      "groupTagId": "engine-regressions",
+      "tagIds": [
+        "engine-regressions-support"
+      ],
+      "file": "regression-mxa-lift-offset-rider.json"
+    },
+    {
+      "id": "regression-mxa-lift-direct-rider",
+      "name": "M×A • Direct contact carries the cube",
+      "groupTagId": "engine-regressions",
+      "tagIds": [
+        "engine-regressions-support"
+      ],
+      "file": "regression-mxa-lift-direct-rider.json"
+    },
+    {
       "id": "test-661",
       "name": "Blue box slope: Ice momentum enters the low edge",
       "groupTagId": "box-slopes",
@@ -25515,6 +25549,129 @@
         "orange-walls-default"
       ],
       "file": "test-695.json"
+    },
+    {
+      "id": "orange-review-first-release",
+      "name": "First release leaves the top row in place",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "orange-walls-boxes"
+      ],
+      "file": "orange-review-first-release.json"
+    },
+    {
+      "id": "orange-review-low-gem",
+      "name": "Rising wall leaves the lower gem",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review"
+      ],
+      "file": "orange-review-low-gem.json"
+    },
+    {
+      "id": "orange-review-high-gem",
+      "name": "Rising wall collects the upper gem",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review"
+      ],
+      "file": "orange-review-high-gem.json"
+    },
+    {
+      "id": "orange-review-joined",
+      "name": "A joined ramp shares a jam",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "stuck-orange-walls",
+        "orange-walls-boxes"
+      ],
+      "file": "orange-review-joined.json"
+    },
+    {
+      "id": "orange-review-diagonal",
+      "name": "A diagonal ramp rises past a jam",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "stuck-orange-walls",
+        "orange-walls-boxes"
+      ],
+      "file": "orange-review-diagonal.json"
+    },
+    {
+      "id": "orange-review-two-actors",
+      "name": "Player and clone lower a ramp in two ticks",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "multiple-buttons"
+      ],
+      "file": "orange-review-two-actors.json"
+    },
+    {
+      "id": "orange-review-two-faces",
+      "name": "One player presses two faces in the same cell",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "multiple-buttons",
+        "sideways-button"
+      ],
+      "file": "orange-review-two-faces.json"
+    },
+    {
+      "id": "orange-review-ice",
+      "name": "A passing skater briefly lowers the wall",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "buttons-on-ice"
+      ],
+      "file": "orange-review-ice.json"
+    },
+    {
+      "id": "orange-review-fold",
+      "name": "A side button folds into the floor",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "multiple-buttons",
+        "sideways-button"
+      ],
+      "file": "orange-review-fold.json"
+    },
+    {
+      "id": "orange-review-unfold",
+      "name": "A buried side button comes back into view",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "multiple-buttons",
+        "sideways-button"
+      ],
+      "file": "orange-review-unfold.json"
+    },
+    {
+      "id": "orange-review-gap",
+      "name": "One wall lowers over both a floor and a gap",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "orange-walls-boxes"
+      ],
+      "file": "orange-review-gap.json"
+    },
+    {
+      "id": "orange-review-wide-load",
+      "name": "Two columns lower a wide load once",
+      "groupTagId": "orange-walls",
+      "tagIds": [
+        "orange-wall-review",
+        "orange-walls-boxes"
+      ],
+      "file": "orange-review-wide-load.json"
     }
   ]
 }

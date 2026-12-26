@@ -12,6 +12,7 @@ import {BenchmarkSupervisor} from '../benchmarking/kimi-code/supervisor.mjs';
 import {catalogModels,kimiInstallationStatus} from '../benchmarking/kimi-code/status.mjs';
 import {providerName,runCompany} from '../benchmarking/ui/run-library.mjs';
 import {previewBenchmarkPrompt} from '../benchmarking/prompt-preview.mjs';
+import {inspectCodeSandbox} from '../benchmarking/code/sandbox.mjs';
 
 const model={id:'k3.1-pro',name:'Kimi K3.1 Pro',provider:'kimi-code',default_effort:'max',efforts:EFFORTS,context_limit:1048576};
 const ready={available:true,tested:true,authenticated:true,launch_ready:true,models:[model]};
@@ -54,6 +55,7 @@ for(const toolsEnabled of [true])test(`Kimi actual CLI tools, model, thinking an
 });
 
 test('Kimi signed launch creates a protected profile and rejects config tampering',{skip:!existsSync(defaultBinary()),timeout:60000},async t=>{
+  if(!(await inspectCodeSandbox()).available)return t.skip('Docker toolchain unavailable');
   const temporary=await mkdtemp(path.join(os.tmpdir(),'kimi-launch-'));
   const supervisor=new BenchmarkSupervisor(process.cwd(),{recordsRoot:path.join(temporary,'records'),kimiStateRoot:path.join(temporary,'profiles'),kimiAuthHome:path.join(temporary,'auth'),kimiStatus:async()=>ready});
   await mkdir(path.join(temporary,'auth'));await writeFile(path.join(temporary,'auth/credential.json'),JSON.stringify({base_url:'https://api.kimi.com/coding/v1',api_key:'fixture-only'}));

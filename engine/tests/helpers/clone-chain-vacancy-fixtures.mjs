@@ -1,7 +1,9 @@
 // Test 690 and related actor chains: vacancies depend on successful movement.
 export const cloneChainVacancyFixtures = [
   'blocked', 'clear', 'chain-blocked', 'chain-clear', 'push-blocked', 'push-clear',
-  'wrapper-blocked', 'wrapper-clear', 'ledge', 'passive', 'player-body-blocked', 'player-body-clear'
+  'wrapper-blocked', 'wrapper-clear', 'ledge', 'passive', 'player-body-blocked', 'player-body-clear',
+  'cargo-clear', 'cargo-stack-clear', 'cargo-blocked', 'player-cargo-clear', 'ramp-cargo-clear',
+  'player-body-cargo-clear'
 ].map(kind => {
   const world = {width:8,height:8,floorLayer:0};
   const terrain = Array.from({length:64},(_,i) => ({blockId:'floor',x:i%8,y:Math.floor(i/8),z:0}));
@@ -10,12 +12,25 @@ export const cloneChainVacancyFixtures = [
   const player = {blockId:'player',x:2,y:3,z};
   const lead = {blockId:'clone',x:2,y:2,z,genericId:kind==='passive'?(1<<30)|17:17};
   const trail = {blockId:'clone',x:2,y:4,z,genericId:wrapper?17:29};
+  if (kind === 'ramp-cargo-clear') Object.assign(trail, {
+    blockId:'yellow-clone-slope',orientation:'down',variantId:2,
+  });
   const group = [player,lead,trail];
+  if (kind === 'player-cargo-clear' || kind === 'player-body-cargo-clear') {
+    group.push({blockId:'crate',x:player.x,y:player.y,z:2});
+  }
+  if (kind === 'ramp-cargo-clear') group.push({blockId:'crate',x:trail.x,y:trail.y,z:2});
+  if (kind.startsWith('cargo')) {
+    if (kind === 'cargo-stack-clear') group.push({
+      blockId:'weightless-pushbox-1826',x:trail.x,y:trail.y,z:2,genericId:0,
+    });
+    group.push({blockId:'crate',x:trail.x,y:trail.y,z:kind === 'cargo-stack-clear' ? 3 : 2});
+  }
   if (kind.startsWith('chain')) group.push({...lead,y:1,genericId:43});
   if (kind.startsWith('push')) group.push({blockId:'crate',x:2,y:1,z:1});
   if (wrapper) group.push(...[1,2,3,4].map(y => ({...lead,x:3,y})));
   if (kind.startsWith('player-body')) group.push({...player,x:1});
-  if (kind === 'blocked') terrain.push({blockId:'wall',x:2,y:1,z:1});
+  if (kind === 'blocked' || kind === 'cargo-blocked') terrain.push({blockId:'wall',x:2,y:1,z:1});
   if (['chain-blocked','push-blocked'].includes(kind)) terrain.push({blockId:'wall',x:2,y:0,z:1});
   if (kind === 'wrapper-blocked') terrain.push({blockId:'wall',x:3,y:0,z:1});
   if (kind === 'player-body-blocked') terrain.push({blockId:'wall',x:1,y:2,z:1});

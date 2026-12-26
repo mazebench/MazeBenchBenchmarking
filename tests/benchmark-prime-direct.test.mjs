@@ -43,7 +43,7 @@ test('direct mode uses only advertised effort levels and preserves the native mo
 test('signed Python-off condition has matching preview, label, and no Python or files in real MCP', { timeout: 90000 }, async t => {
   const f = await fixture(t);
   assert.equal(f.run.harness, POLICY); assert.equal(f.run.tools_enabled, false);
-  assert.equal(runCardValues(f.run).tools, '(tools off)');
+  assert.equal(runCardValues(f.run).tools, 'Coding off');
   assert.match(runCardValues(f.run).meta, /Prime Inference/);
   const preview = await previewBenchmarkPrompt(root, { provider: 'prime-agent', coding_mode: 'off', action_limit: 2 });
   assert.equal(preview.prompt, await readFile(path.join(f.directory, 'prompt.md'), 'utf8'));

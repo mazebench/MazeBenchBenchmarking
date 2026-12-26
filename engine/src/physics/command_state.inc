@@ -64,12 +64,12 @@ void LoadObjectMotion(const MotionState* state) {
 }
 
 void StoreObjectMotion(MotionState* state, int32_t count,
-                       bool preserve_lift_entries = true) {
+                       bool preserve_mechanisms = true) {
   const int32_t motion_count = MotionVoxelCount(count);
   for (int32_t index = 0; index < motion_count; ++index) {
     state->falling[index] = 0;
-    state->gravity_armed[index] = preserve_lift_entries
-        ? state->gravity_armed[index] & kLiftContinuationMask : 0;
+    state->gravity_armed[index] = preserve_mechanisms
+        ? state->gravity_armed[index] & kMechanismContinuationMask : 0;
   }
   for (int32_t object = 0; object < g_object_count; ++object) {
     for (int32_t member = g_object_head[object]; member >= 0;
@@ -89,8 +89,8 @@ void ClearHorizontalMomentum(MotionState* state, int32_t count) {
 
 void ClearImmutableMotionSuffix(MotionState* state, int32_t count) {
   // Prepared scenes keep immutable terrain after the dynamic prefix. Physics
-  // never reads motion for that suffix, but MotionState is public and
-  // serializable, so initialize the exposed bytes once per command.
+  // can skip updates there, but cycle replay compares the entire motion
+  // state, including in private solver commands. Initialize it once.
   const int32_t motion_count = MotionVoxelCount(count);
   for (int32_t index = motion_count; index < count; ++index) {
     state->horizontal_momentum[index] = 0;
@@ -288,18 +288,22 @@ void RestoreMandatoryMomentum(
   }
 }
 
-void CancelConflictingLandedSlopeMomentum(
+void CancelConflictingSlopeMomentum(
     MotionState* state,
     Voxel* voxels,
     int32_t width,
-    int32_t height) {
+    int32_t height,
+    bool landing) {
   // A rigid body landing across slopes with different downhill directions is
   // stable. Its pre-fall direction cannot choose one supporting wedge over
-  // another. A later deliberate push may still move the body transactionally.
+  // another. While sliding, preserve momentum unless two feet actually
+  // redirect it in different directions. A single reflection still counts.
   for (int32_t object = 0; object < g_object_count; ++object) {
     if (g_mandatory_objects[object] == 0 ||
         !ObjectHasConflictingSlopeSupports(
-            voxels, object, width, height)) {
+            voxels, object, width, height) ||
+        (!landing && !ObjectHasConflictingSlopeRedirects(
+            voxels, object, width, height))) {
       continue;
     }
     for (int32_t member = g_object_head[object]; member >= 0;
@@ -347,14 +351,13 @@ RiderSnapshot CapturePlayerRider(
     int32_t height) {
   RiderSnapshot rider;
   const Voxel& player = voxels[player_index];
-  if (player.z == INT32_MIN) return rider;
+  // Rigid players already participate in the ordinary support graph. A
+  // separate rider proposal for one member could ignore support beneath its
+  // cargo, or apply a carrier translation twice to the representative.
+  if (player.z == INT32_MIN || g_voxel_object[player_index] >= 0) return rider;
   const int32_t support = FindVoxelAt(
       voxels, player.x, player.y, player.z - 1, width, height);
   if (support < 0 || g_voxel_object[support] < 0) return rider;
-  // Internal cells of a player polycube are part of the same rigid body.
-  // Treating one as a separate carrier translates the representative twice
-  // and tears the player apart when storage happens to list an upper cell first.
-  if (g_voxel_object[support] == g_voxel_object[player_index]) return rider;
   rider.object = g_voxel_object[support];
   rider.member = g_object_head[rider.object];
   rider.x = voxels[rider.member].x;
@@ -369,13 +372,27 @@ bool MovePlayerWithRider(
     const RiderSnapshot& rider,
     int32_t width,
     int32_t height) {
-  if (rider.object < 0 || g_moving_objects[rider.object] == 0 ||
-      !ObjectIsActive(voxels, rider.object, width, height)) {
+  if (rider.object < 0 || !ObjectIsActive(voxels, rider.object, width, height)) {
     return false;
   }
-  voxels[player_index].x += voxels[rider.member].x - rider.x;
-  voxels[player_index].y += voxels[rider.member].y - rider.y;
-  voxels[player_index].z += voxels[rider.member].z - rider.z;
+  // A blocked continuation can clear the support's momentum immediately
+  // after the current move. Its passenger still follows the committed step.
+  const Voxel& member = voxels[rider.member];
+  if (member.x == rider.x && member.y == rider.y && member.z == rider.z) return false;
+  Voxel& player = voxels[player_index];
+  const int32_t x = player.x + (member.x - rider.x);
+  const int32_t y = player.y + (member.y - rider.y);
+  const int32_t z = player.z + (member.z - rider.z);
+  // An autonomous slide can carry the support under a ceiling. Recheck
+  // the passenger's destination against the committed horizontal move.
+  if (x != player.x || y != player.y) {
+    if (!IsInsideRoom(x, y, width, height)) return false;
+    const int32_t occupant = FindVoxelAt(voxels, x, y, z, width, height);
+    if (occupant >= 0 && occupant != player_index) return false;
+  }
+  player.x = x;
+  player.y = y;
+  player.z = z;
   return true;
 }
 
@@ -399,9 +416,6 @@ void InitializeMotion(
   state->reserved[1] = 0;
   // reserved[1] stores the phase resumed after an orange mechanism tick.
   state->reserved[1] = static_cast<uint8_t>(kMotionReady);
-  for (int32_t index = 0; index < count; ++index) {
-    g_blocked_orange_walls[index] = 0;
-  }
   // StoreObjectMotion below replaces the falling/gravity arrays completely;
   // only horizontal momentum needs an independent reset here.
   ClearHorizontalMomentum(state, count);
@@ -466,20 +480,21 @@ void InitializeQuiescentMotion(
   state->reserved[0] = kResumeNothing;
   state->reserved[1] = 0;
   state->reserved[1] = static_cast<uint8_t>(kMotionReady);
-  for (int32_t index = 0; index < count; ++index) {
-    g_blocked_orange_walls[index] = 0;
-  }
   // StoreObjectMotion below replaces the falling/gravity arrays completely.
   ClearHorizontalMomentum(state, count);
   for (int32_t object = 0; object < g_object_count; ++object) {
-    g_object_gravity_armed[object] =
-        ObjectIsUnarmedPlayerLift(voxels, object) &&
-        !ObjectHasDirectSupport(voxels, object, width, height) ? 0 : 1;
+    // Only active, non-hovering objects are guaranteed to have support in
+    // a settled scene. Match InitializeMotion for removed bodies as well.
+    const bool needs_support_check =
+        !ObjectIsActive(voxels, object, width, height) ||
+        ObjectIsFloatingFloor(voxels, object) ||
+        ObjectIsUnarmedPlayerLift(voxels, object);
+    g_object_gravity_armed[object] = !needs_support_check ||
+        ObjectHasDirectSupport(voxels, object, width, height);
     g_object_falling[object] = 0;
   }
   StoreObjectMotion(state, count, false);
-  // This state is private to simulate_quiescent_turn and is never serialized;
-  // unlike the public step_tick path, its immutable suffix need not be stored.
+  ClearImmutableMotionSuffix(state, count);
 }
 
 void CollectGoalsAtPlayer(

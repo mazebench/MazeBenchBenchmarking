@@ -6,6 +6,7 @@ import {mkdir,readFile,writeFile,rename} from 'node:fs/promises';
 import path from 'node:path';
 import {safeDirectory,safeOpenFile,safeReadFile} from '../v1/safe-files.mjs';
 import {readCheckpointJson,writeCheckpointJson} from '../v1/checkpoint-json.mjs';
+import {ACTION_LOG,appendAction,finishActions} from './action-log.mjs';
 export const JOURNAL_FORMAT='incremental-v1';
 const ARRAY_VIEW=Symbol('array view');
 const caches=new Map();
@@ -24,7 +25,12 @@ const folder=head=>`journal/${head.generation}`;
 export function isJournalHead(value){return value?.storage===JOURNAL_FORMAT;}
 export function journalHead(root){return JSON.parse(safeReadFile(root,'checkpoint.json'));}
 export function isIncremental(root){try{return isJournalHead(journalHead(root));}catch(e){if(e.code==='ENOENT')return false;throw e;}}
-function validHead(head){if(!/^[a-f0-9-]{36}$/.test(head.generation||'')||!Number.isSafeInteger(head.revision)||head.revision<0||!Number.isSafeInteger(head.bytes)||head.bytes<0||!head.base)throw error();}
+function validHead(head){
+  if(!/^[a-f0-9-]{36}$/.test(head.generation||'')||!Number.isSafeInteger(head.revision)||head.revision<0||!Number.isSafeInteger(head.bytes)||head.bytes<0||!head.base)throw error();
+  // Historical state deltas have no encoding field. Never fall back to that
+  // reader for a newer journal whose action semantics we do not recognize.
+  if(head.encoding!==undefined&&head.encoding!==ACTION_LOG)throw new Error('Unsupported checkpoint encoding. Use the original installation.');
+}
 function entryAt(root,head,start,end){
   if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end-start>32*1024*1024)throw error();
   const fd=safeOpenFile(root,folder(head)+'/entries.jsonl'),bytes=Buffer.alloc(end-start);try{let n=0;while(n<bytes.length){const read=readSync(fd,bytes,n,bytes.length-n,start+n);if(!read)throw error();n+=read;}}finally{closeSync(fd);}
@@ -60,18 +66,28 @@ function applyDelta(value,delta){
   for(const[name,change]of Object.entries(delta.arrays||{})){if(!Array.isArray(value[name])||change.keep<0||change.keep>value[name].length)throw error();value[name].length=change.keep;for(const item of change.append)value[name].push(item);}
   for(const[name,change]of Object.entries(delta.maps||{})){const map=value[name];if(!map||typeof map!=='object'||Array.isArray(map))throw error();for(const k of change.remove)delete map[k];for(const[k,v]of Object.entries(change.set))Object.defineProperty(map,k,{value:v,writable:true,enumerable:true,configurable:true});}
 }
+function projectEntry(value,head,entry,kind){
+  if(head.encoding===ACTION_LOG)appendAction(value,entry,kind);
+  else applyDelta(value,entry[kind]);
+}
 export async function readJournal(root,kind='state'){
   const head=verifyJournal(root);if(kind==='display')return structuredClone(head.display);
   if(!['state','summary'].includes(kind))throw error();
   const value=await readCheckpointJson(root,folder(head)+`/base-${kind}.json`);
-  scanEntries(root,head,keyFor(root),entry=>applyDelta(value,entry[kind]));return value;
+  scanEntries(root,head,keyFor(root),entry=>projectEntry(value,head,entry,kind));
+  return head.encoding===ACTION_LOG?finishActions(value,head,kind):value;
 }
 const summaryCache=new Map(),pendingSummary=new Map();
 export async function readJournalSummary(root,snapshot=null){
   const prior=pendingSummary.get(root)||Promise.resolve();const task=prior.catch(()=>{}).then(async()=>{
     const current=verifyJournal(root),head=snapshot||current;if(head.generation!==current.generation)throw error();authenticated(keyFor(root),head);let cache=summaryCache.get(root);
     if(!cache||cache.generation!==head.generation||cache.revision>head.revision||cache.bytes>head.bytes){cache={generation:head.generation,revision:0,bytes:0,tip:null,value:await readCheckpointJson(root,folder(head)+'/base-summary.json')};summaryCache.set(root,cache);if(summaryCache.size>16)summaryCache.delete(summaryCache.keys().next().value);}
-    if(cache.revision!==head.revision)scanEntries(root,head,keyFor(root),entry=>applyDelta(cache.value,entry.summary),{offset:cache.bytes,revision:cache.revision,tip:cache.tip});
+    if(cache.revision!==head.revision) {
+      try {
+        scanEntries(root,head,keyFor(root),entry=>projectEntry(cache.value,head,entry,'summary'),{offset:cache.bytes,revision:cache.revision,tip:cache.tip});
+        if(head.encoding===ACTION_LOG)finishActions(cache.value,head,'summary');
+      }catch(e){summaryCache.delete(root);throw e;}
+    }
     Object.assign(cache,{revision:head.revision,bytes:head.bytes,tip:head.tip});
     // Hand each reader its own array containers before yielding. A later read
     // may advance the cache while this request still awaits its metadata/logs.
@@ -85,7 +101,9 @@ function deltaFor(value,previous,incremental){
   const delta={set:{},remove:[],arrays:{},maps:{}},next={};
   for(const k of Object.keys(previous))if(!Object.hasOwn(value,k)||value[k]===undefined)delta.remove.push(k);
   for(const[k,v]of Object.entries(value)){if(v===undefined)continue;const old=previous[k],a=arrayOf(v);
-    if(a){let keep=0;if(incremental&&old?.length!==undefined){const n=a.items.length;
+    // A new submission replaces the whole command array. Two sequences
+    // can share a tail and length but disagree on every earlier command.
+    if(a){let keep=0;if(incremental&&old?.length!==undefined&&(k!=='submittedCommands'||a.items===old.ref)){const n=a.items.length;
       if(n>=old.length&&n<=old.length+1000&&(old.length===0||a.items[old.length-1]===old.tail.at(-1)))keep=old.length;
       else if(n===old.length-1&&(n===0||a.items[n-1]===old.tail.at(-2)))keep=n;}
       const append=a.items.slice(keep).map(a.map);if(!old||old.length===undefined)delta.set[k]=append;else if(keep!==old.length||append.length)delta.arrays[k]={keep,append};
@@ -104,24 +122,28 @@ function atomicHead(root,head){
 export class JournalWriter{
   setSummary(summary){this.summary=tracker(summary);}
   constructor(root,state,summary,head=verifyJournal(root,{full:true})){this.root=root;this.head=head;this.key=keyFor(root);this.state=tracker(state);this.summary=tracker(summary);this.actionCount=state.actionCount;}
-  async commit(state,summary,display,{staging,artifacts=[],observation=null,onPhase=()=>{}}={}){
+  async commit(state,summary,display,{staging,artifacts=[],observation=null,onPhase=()=>{},move=null}={}){
     if(this.poisoned)throw this.poisoned;
     if(writers.has(this.root))throw new Error("Another writer is committing this checkpoint.");
     writers.add(this.root);
     try{
       const current=verifyJournal(this.root);if(current.hmac!==this.head.hmac)throw new Error('Another writer advanced the checkpoint. Reopen before saving.');
       const incremental=state.actionCount===this.actionCount+1;
-      const s=deltaFor(state,this.state,incremental),t=deltaFor(summary,this.summary,incremental);
-      const entry=sign(this.key,{generation:current.generation,revision:current.revision+1,previous:current.tip,state:s.delta,summary:t.delta});
+      if(move && (!incremental || state.actionCount!==current.revision+1 ||
+          (current.revision && current.encoding!==ACTION_LOG)))throw new Error('Action journal must be append-only.');
+      if(!move && current.encoding===ACTION_LOG)throw new Error('Cannot replace an action journal with a state delta.');
+      const s=move?null:deltaFor(state,this.state,incremental),t=move?null:deltaFor(summary,this.summary,incremental);
+      const payload=move?{move}:{state:s.delta,summary:t.delta};
+      const entry=sign(this.key,{generation:current.generation,revision:current.revision+1,previous:current.tip,...payload});
       const bytes=Buffer.from(JSON.stringify(entry)+'\n');if(bytes.length>32*1024*1024)throw new Error('Incremental move exceeds the journal entry limit.');
-      const head=sign(this.key,{...Object.fromEntries(Object.entries(current).filter(([k])=>k!=='hmac')),historyEpoch:incremental?(current.historyEpoch||current.generation):randomUUID(),revision:entry.revision,tip:entry.hmac,lastStart:current.bytes,bytes:current.bytes+bytes.length,summary:compact(summary),display,observation});
+      const head=sign(this.key,{...Object.fromEntries(Object.entries(current).filter(([k])=>k!=='hmac')),...(move?{encoding:ACTION_LOG}:{}),historyEpoch:incremental?(current.historyEpoch||current.generation):randomUUID(),revision:entry.revision,tip:entry.hmac,lastStart:current.bytes,bytes:current.bytes+bytes.length,summary:compact(summary),display,observation});
       // Only immutable per-move artifacts are published before the commit.
       for(const relative of artifacts){if(!/^(records\/move_history\/|display-history\/|vision-source\/)/.test(relative))throw new Error('Unexpected mutable journal artifact.');safeDirectory(this.root,path.dirname(relative),{create:true});const file=path.join(staging,relative);const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW);try{fsyncSync(fd);}finally{closeSync(fd);}await rename(file,path.join(this.root,relative));}
       await onPhase('artifacts');
       const log=path.join(this.root,folder(current),'entries.jsonl'),fd=openSync(log,constants.O_RDWR|constants.O_NOFOLLOW|constants.O_NONBLOCK);
       try{const stat=fstatSync(fd);if(!stat.isFile()||stat.nlink!==1||stat.size<current.bytes)throw error();ftruncateSync(fd,current.bytes);let at=0;while(at<bytes.length)at+=writeSync(fd,bytes,at,bytes.length-at,current.bytes+at);fsyncSync(fd);}finally{closeSync(fd);}
       const hook=onPhase('append');if(hook?.then)throw new Error('Append failure hooks must be synchronous.');atomicHead(this.root,head);
-      this.head=head;this.state=s.next;this.summary=t.next;this.actionCount=state.actionCount;const previousCache=caches.get(this.root);
+      this.head=head;this.state=s?.next;this.summary=t?.next;this.actionCount=state.actionCount;const previousCache=caches.get(this.root);
       // Seed verification without rescanning the growing immutable prefix.
       const cache={generation:head.generation,hmac:head.hmac,base:previousCache?.base,stamp:stamp(info(this.root,folder(head)+'/entries.jsonl'))};verifyBase(this.root,head,cache);caches.set(this.root,cache);
       await onPhase('commit');

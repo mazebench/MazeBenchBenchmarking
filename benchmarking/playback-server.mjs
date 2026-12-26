@@ -6,10 +6,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { trustedVisionRequest } from './vision/server.mjs';
 import { PlaybackReplay } from './playback-replay.mjs';
+import { exportBenchmarkActions } from './action-export.mjs';
 import { ReportReader } from './report-reader.mjs';
 import { gzipSync } from 'node:zlib';
 import { PricingService } from './pricing-service.mjs';
 import { RunLibrary } from './run-library.mjs';
+import { readRunFiles } from './run-files.mjs';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { LegacyArchive, videoRange } from './legacy-archive.mjs';
 import { releaseOwner, releaseRecordRoots } from './runtime-release-store.mjs';
@@ -98,8 +100,8 @@ export function createPlaybackServer(root, options = {}) {
       catch (error) { return reply(503, { error: error.message }); }
     }
     // Read-only reports can be updated independently of processes owning agents.
-    const match = /^\/api\/benchmark\/playback\/runs\/(run-[\dTZ-]+-[a-f0-9]{6})\/(movie|chunk)$/.exec(url.pathname)
-      || /^\/api\/benchmark\/v1\/runs\/(run-[\dTZ-]+-[a-f0-9]{6})\/(tokens|comparison|charts)$/.exec(url.pathname);
+    const match = /^\/api\/benchmark\/playback\/runs\/(run-[\dTZ-]+-[a-f0-9]{6})\/(movie|chunk|actions)$/.exec(url.pathname)
+      || /^\/api\/benchmark\/v1\/runs\/(run-[\dTZ-]+-[a-f0-9]{6})\/(tokens|comparison|charts|files)$/.exec(url.pathname);
     if (!match) return reply(404, { error: 'Unknown playback path.' });
     try {
       let directory = path.join(recordsRoot, match[1]);
@@ -108,15 +110,32 @@ export function createPlaybackServer(root, options = {}) {
         for (const root of [...recordsRoots, ...releaseRecordRoots()]) { const candidate=path.join(root,match[1]);try{await access(path.join(candidate,'run.json'));directory=candidate;break;}catch(error){if(error.code!=='ENOENT')throw error;} }
         if (!directory) return reply(404,{error:'Run not found.'});
       }
+      if (match[2] === 'files') {
+        try { return reply(200, readRunFiles(directory, url.searchParams)); }
+        catch { return reply(404, { error: 'Workspace file or folder unavailable.' }); }
+      }
       const owner = releaseOwner(match[1]);
-      if (owner && !releasedReplays.has(owner.root)) releasedReplays.set(owner.root, new PlaybackReplay(owner.root));
-      const player = owner ? releasedReplays.get(owner.root) : replays;
-      return reply(200, match[2] === 'charts' ? await reports.read(directory, 'charts', await runnerActive(match[1]))
-        : ['tokens', 'comparison'].includes(match[2]) ? await reports.read(directory, match[2])
-        : match[2]==='chunk' ? await player.chunk(directory,Object.fromEntries(url.searchParams)) : await player.movie(directory));
+      if (match[2] === 'actions') {
+        const actions = await exportBenchmarkActions(owner?.root ?? root, directory);
+        res.setHeader('Content-Disposition', `attachment; filename="${match[1]}-actions.json"`);
+        return reply(200, actions);
+      }
+      if (match[2] === 'charts') return reply(200, await reports.read(directory, 'charts', await runnerActive(match[1])));
+      if (['tokens', 'comparison'].includes(match[2])) return reply(200, await reports.read(directory, match[2]));
+      let player = replays;
+      if (owner) {
+        // Each player owns movie and window caches. Bound the number of
+        // retained installations as well as the number of runs per player.
+        // In-flight requests keep their own reference through completion.
+        player = releasedReplays.get(owner.root) ?? new PlaybackReplay(owner.root);
+        releasedReplays.delete(owner.root);
+        releasedReplays.set(owner.root, player);
+        if (releasedReplays.size > 2) releasedReplays.delete(releasedReplays.keys().next().value);
+      }
+      return reply(200, match[2] === 'chunk' ? await player.chunk(directory, Object.fromEntries(url.searchParams)) : await player.movie(directory));
     } catch (error) { reply(400, { error: error.message }); }
   });
-  server.on('close', () => { reports.close(); pricing.close(); versions.close(); });
+  server.on('close', () => { releasedReplays.clear(); reports.close(); pricing.close(); versions.close(); });
   server.on('listening', () => { if (autoVersions) versions.start(); if (options.refreshPricing ?? (!options.replays && !options.reports)) pricing.start(); });
   return { server, replays, reports, pricing };
 }

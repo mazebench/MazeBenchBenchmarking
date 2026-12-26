@@ -198,6 +198,21 @@ bool ObjectHasConflictingSlopeSupports(
   return false;
 }
 
+bool ObjectHasConflictingSlopeRedirects(
+    Voxel* voxels, int32_t object, int32_t width, int32_t height) {
+  const int32_t direction = g_object_direction[object];
+  int32_t redirect = -1;
+  for (int32_t member = g_object_head[object]; member >= 0;
+       member = g_next_object_voxel[member]) {
+    const int32_t proposal = RedirectSlopeDirection(
+        voxels, voxels[member], direction, width, height);
+    if (proposal == direction) continue;
+    if (redirect >= 0 && redirect != proposal) return true;
+    redirect = proposal;
+  }
+  return false;
+}
+
 bool ObjectBridgesSlopeAndFlatIce(
     Voxel* voxels,
     int32_t object,
@@ -552,7 +567,7 @@ bool DeferredSlopeProposalIsClear(
     if (!VoxelDestinationIsInsideRoom(voxels[member], next_x, next_y, width, height)) return false;
     const int32_t occupant = FindVoxelAt(
         voxels, next_x, next_y, next_z, width, height);
-    if (occupant < 0 || occupant == player_index ||
+    if (occupant < 0 || IsSingletonPlayerVoxel(occupant, player_index) ||
         g_voxel_object[occupant] == object) {
       continue;
     }
@@ -708,8 +723,9 @@ bool SlopeObjectDestinationIsClear(
       continue;
     }
     if (occupant < 0 || g_voxel_object[occupant] == object) continue;
-    if (occupant == player_index) {
-      if (player_is_vacating) continue;
+    if (IsSingletonPlayerVoxel(occupant, player_index)) {
+      if (player_is_vacating &&
+          PlayerCellIsFreeAfterDeparture(voxels, player_index)) continue;
       return false;
     }
     const int32_t other = g_voxel_object[occupant];
@@ -717,7 +733,7 @@ bool SlopeObjectDestinationIsClear(
         ObjectProposalVacatesCell(voxels, other, next_x, next_y, next_z)) {
       continue;
     }
-    if (other >= 0 && g_object_falling[other] != 0 &&
+    if (FallingObjectCanVacate(other) &&
         g_moving_objects[other] == 0 &&
         !FallingObjectRefillsCell(
             voxels, next_x, next_y, next_z, width, height)) {
@@ -846,7 +862,7 @@ bool ObjectCurrentSlopeProposalIsBlocked(
     const int32_t occupant = FindVoxelAt(
         voxels, next_x, next_y, next_z, width, height);
     if (occupant < 0 || g_voxel_object[occupant] == object) continue;
-    if (occupant == player_index) return !player_moves_horizontally;
+    if (IsSingletonPlayerVoxel(occupant, player_index)) return !player_moves_horizontally;
     const int32_t other = g_voxel_object[occupant];
     if (other >= 0 && g_mandatory_objects[other] != 0 &&
         ObjectProposalVacatesCell(

@@ -10,6 +10,7 @@ import test from 'node:test';
 import { projection } from '../benchmarking/v1.2/projection.mjs';
 import { writeEvent } from '../benchmarking/v1.2/event-log.mjs';
 import { PlaybackReplay } from '../benchmarking/playback-replay.mjs';
+import { unpackTimeline } from '../replays/v1/movie.mjs';
 import { buildRuntimeRelease } from '../benchmarking/runtime-release-store.mjs';
 import { previewBenchmarkPrompt } from '../benchmarking/prompt-preview.mjs';
 import { modeLabels, gamePrompt, toolCatalog, extraTool } from '../benchmarking/v1.2/protocol.mjs';
@@ -35,6 +36,11 @@ test('v1.2 prompt, launcher labels and schemas agree for every tool mode', async
       assert.doesNotMatch(preview.prompt, /HxI|action budget|record|index|novel|blocked|remaining|recent_actions/i);
       assert.match(preview.prompt, /room, gems_collected .* dead/);
       const tools = toolCatalog(input);
+      if (mode === 'notes') {
+        assert.match(preview.prompt, /Take notes often.*avoid getting lost/);
+        assert.match(preview.prompt, /misc\/solutions.txt/);
+        assert.deepEqual(tools.at(-1).inputSchema.properties.operation.enum, ['list', 'read', 'append']);
+      } else assert.doesNotMatch(preview.prompt, /maze_notes|Take notes/);
       assert.deepEqual(tools.map(tool => tool.name), [...games, ...[extraTool[mode]].filter(Boolean)]);
       assert.deepEqual(Object.keys(tools[0].inputSchema.properties), ['step', 'frame', 'submission']);
     }
@@ -123,9 +129,9 @@ const action = action => ['maze_action', { action }];
 const sequence = sequence => ['maze_sequence', { sequence }];
 const rejected = { content: [{ type: 'text', text: 'Request unavailable.' }], isError: true };
 const text = text => ({ content: [{ type: 'text', text }] });
-const initialStatus = { type: 'text', text: '{"room":"HxI","gems_collected":"0/100","dead":false}' };
+const initialStatus = { type: 'text', text: '{"room":"HxI","gems_collected":"0/100","dead":false,"portal_unlocked":true}' };
 
-test('only the room, global gem count and current death flag accompany a live Main World board', async () => {
+test('only public live status and the current portal flag accompany Main World boards', async () => {
   for (const mode of Object.keys(modeLabels)) for (const view of ['ascii', 'vision']) {
     const image = Buffer.from('fixture');
     const configuration = spec(mode, 'main-world', view);
@@ -147,6 +153,11 @@ test('only the room, global gem count and current death flag accompany a live Ma
     current.room = 'BxP';
     assert.deepEqual(await live(), { content: [
       { type: 'text', text: '{"room":"BxP","gems_collected":"34/100","dead":false}' }, board
+    ] });
+    current.portal_unlocked = false;
+    current.unlocked_rooms = ['AxP'];
+    assert.deepEqual(await live(), { content: [
+      { type: 'text', text: '{"room":"BxP","gems_collected":"34/100","dead":false,"portal_unlocked":false}' }, board
     ] });
   }
 });
@@ -172,16 +183,47 @@ test('v1.2 actual MCP projects ASCII and permits only relative frames of the lat
   const [replay, save, changed, old, before] = await client([observe({ step: 1, frame: 0 }),
     ['maze_notes', { operation: 'append', text: 'remember' }], action('up'), observe({ step: 2 }), observe({ step: 1, frame: 0 })]);
   assert.deepEqual(replay, first);
-  assert.deepEqual(save, text('Saved.'));
+  assert.deepEqual(save, text('Saved roomHxI/note-1.txt'));
   assert.deepEqual(before, last);
   assert.deepEqual(old, rejected);
   assert.deepEqual(changed, { content: [initialStatus, { type: 'text', text: (await readCheckpointJson(directory, 'display.json')).level }] });
   assert.deepEqual(await client([observe({ step: 4 }), ['maze_notes', { operation: 'read' }]]), [rejected, text('remember')]);
   assert.deepEqual(await client([observe({ submission: true })]), [text('up')]);
+  await checkNotebook(client, directory);
   const state = await readCheckpointJson(directory, 'game-state.json');
   assert.equal(state.actions.length, 5);
   assert.equal(state.submissionStart, 4);
   assert.equal(typeof state.actions.at(-1).blocked, 'boolean');
+});
+
+async function checkNotebook(client, directory) {
+  const note = (operation, path, text) => ['maze_notes', { operation, path, text }];
+  const room = 'roomHxI', misc = 'misc/solutions.txt';
+  const responses = await client([
+    note('append', undefined, 'second'), note('append', misc, 'line one'),
+    note('append', misc, 'line two'), note('list'), note('list', room),
+    note('read', room + '/note-1.txt'), note('read', misc),
+    note('replace', misc, 'lost'), note('delete', room + '/note-1.txt'),
+    note('append', room + '/note-1.txt', 'changed'), note('append', '../bad.txt', 'bad'),
+    note('read', 'misc/../../prompt.md'), note('append', misc, 'á'.repeat(32769))
+  ]);
+  assert.deepEqual(responses.slice(0, 7), [
+    text('Saved roomHxI/note-2.txt'), text('Saved ' + misc), text('Saved ' + misc),
+    text('["misc","roomHxI"]'), text('["roomHxI/note-1.txt","roomHxI/note-2.txt"]'),
+    text('remember'), text('line one\nline two')
+  ]);
+  for (const response of responses.slice(7)) assert.deepEqual(response, rejected);
+  assert.deepEqual(await client([note('read'), note('read', misc)]), [text('second'), text('line one\nline two')]);
+  assert.equal(await readFile(path.join(directory, 'notebook/roomHxI/note-1.txt'), 'utf8'), 'remember');
+}
+
+test('Notes Only uses the same room notebook in Vision', { skip: !imageAvailable }, async t => {
+  const install = await release(t, 'notes');
+  const { client, directory } = await fixture(install, 'notes', 'main-world', true);
+  const [board, save] = await client([observe(), ['maze_notes', { operation: 'append', text: 'remember' }]]);
+  assert.deepEqual(board.content[0], initialStatus);
+  assert.deepEqual(save, text('Saved roomHxI/note-1.txt'));
+  await checkNotebook(client, directory);
 });
 
 test('v1.2 No Tools also covers Ice Maze, single-action Slotski and rendered vision', async t => {
@@ -201,7 +243,7 @@ test('v1.2 No Tools also covers Ice Maze, single-action Slotski and rendered vis
     assert.deepEqual(await reopened.compactDisplay(reopened.internal.actionCount), display);
     assert.ok(!existsSync(path.join(directory, 'display-history/move_1.json')));
   });
-  await t.test('Live PNGs include exactly three status fields and replay PNGs carry no status', { skip: !imageAvailable }, async () => {
+  await t.test('Live PNGs include portal status and replay PNGs carry no status', { skip: !imageAvailable }, async () => {
     const { client } = await fixture(install, 'off', 'main-world', true);
     const results = await client([observe(), sequence('RL'), observe({ step: 2, frame: 0 }), action('up'),
       observe({ step: 2 }), observe({ record: 'current_state.json' })]);
@@ -243,13 +285,20 @@ async function runBytes(directory) {
 
 test('compact checkpoints reproduce the original moves, frames and replay across restarts', async t => {
   const install = await release(t, 'off');
+  // Give both formats the same game rules and binary. The checkout's old
+  // VisionRuntime inherits a frozen, pre-portal engine. Make an isolated
+  // reference with the new gameplay but the original snapshot writer.
+  const referenceRoot = path.join(install.temp, 'reference');
+  await cp(install.project, referenceRoot, { recursive: true, verbatimSymlinks: true });
+  await copyFile(path.join(referenceRoot, 'benchmarking/v2/runtime.mjs'), path.join(referenceRoot, 'benchmarking/v1/runtime.mjs'));
+  await copyFile(path.join(root, 'benchmarking/vision/runtime.mjs'), path.join(referenceRoot, 'benchmarking/vision/runtime.mjs'));
   for (const vision of [false, true]) await t.test(vision ? 'Vision' : 'ASCII', async t => {
     const { game, directory } = await fixture(install, 'off', 'main-world', vision);
     const baseline = directory + '-original';
     await cp(directory, baseline, { recursive: true });
-    const Original = vision ? (await import('../benchmarking/vision/runtime.mjs')).VisionRuntime
-      : (await install.load('benchmarking/v2/runtime.mjs')).BenchmarkGameRuntime;
-    const reference = await Original.open(install.project, baseline);
+    const Original = vision ? (await import(path.join(referenceRoot, 'benchmarking/vision/runtime.mjs'))).VisionRuntime
+      : (await import(path.join(referenceRoot, 'benchmarking/v1/runtime.mjs'))).BenchmarkGameRuntime;
+    const reference = await Original.open(referenceRoot, baseline);
     const initial = await runBytes(directory);
     let current = game;
     const commands = ['left', 'left', 'up', 'right', 'camera right', 'camera up', 'down', 'undo',
@@ -268,7 +317,7 @@ test('compact checkpoints reproduce the original moves, frames and replay across
     assert.ok(!existsSync(path.join(directory, 'display-history/move_1.json')));
     assert.ok(!existsSync(path.join(directory, 'vision-source/move_1')));
     current = await game.constructor.open(install.project, directory);
-    for (const key of ['state', 'roomEntryState', 'roomEntryStates', 'positions', 'noveltyHashes', 'history']) {
+    for (const key of ['state', 'roomEntryState', 'roomEntryStates', 'unlockedPortals', 'positions', 'noveltyHashes', 'history']) {
       assert.equal(digest(JSON.stringify(current.internal[key])), digest(JSON.stringify(reference.internal[key])), key);
     }
     for (const move of [1, 2, 5, 12, 13, 15, 40, 128, 129, 160]) {
@@ -285,20 +334,50 @@ test('compact checkpoints reproduce the original moves, frames and replay across
     }
     const player = new PlaybackReplay(install.project);
     t.after(() => player.close());
+    // Seek into the middle first. The move at 129 undoes a change from the
+    // preceding history, while each mode has a different initial camera.
+    const page = await player.chunk(directory, { window: 128 });
+    assert.equal(page.windowed, true);
+    assert.equal(page.observation_mode, vision ? 'vision' : 'ascii');
+    assert.equal(page.from, 128);
+    assert.equal(page.action_count, 160);
+    assert.deepEqual(page.world.rooms.find(room => room.position.join('x') === 'HxI').portal,
+      current.assets.roomsByLabel.get('HXI').portal);
     const playback = await player.movie(directory);
     assert.equal(playback.action_count, 160);
-    if (!vision) assert.equal((await player.chunk(directory, { window: 128 })).action_count, 160);
+    const timeline = ({ movie, world }, clip) => digest(JSON.stringify(unpackTimeline(movie, clip,
+      { ...world, blockDefinitions: current.assets.definitions })));
+    for (const clip of page.movie.clips) {
+      const full = playback.movie.clips[clip.move];
+      assert.deepEqual(clip.agentCamera, full.agentCamera);
+      assert.deepEqual(clip.asciiFrames, full.asciiFrames);
+      assert.equal(timeline(page, clip), timeline(playback, full), 'seek at move ' + clip.move);
+    }
     // A non-advancing operator save must keep the compact undo stack readable.
     await current.persist();
     current = await game.constructor.open(install.project, directory);
     await current.apply('undo');
     await reference.apply('undo');
     assert.equal(current.internal.stateHashes.at(-1), reference.internal.stateHashes.at(-1));
+    const extended = await player.chunk(directory, { window: 'live', epoch: page.epoch });
+    assert.equal(extended.movie.clips.at(-1).move, 161);
+    assert.equal(extended.movie.clips.at(-1).label, 'undo');
+    const start = await player.chunk(directory, { window: 0, epoch: page.epoch });
+    assert.equal(start.action_count, 127);
+    assert.deepEqual(start.movie.clips[0].agentCamera, playback.movie.clips[0].agentCamera);
+    if (vision) {
+      const file = path.join(directory, 'prompt.md'), prompt = await readFile(file);
+      await writeFile(file, 'changed prompt');
+      await assert.rejects(player.chunk(directory, { window: 128 }), /prompt changed/i);
+      await writeFile(file, prompt);
+    }
     const { generation } = JSON.parse(await readFile(path.join(directory, 'checkpoint.json'), 'utf8'));
     const log = path.join(directory, 'journal', generation, 'entries.jsonl');
     const contents = await readFile(log, 'utf8');
-    assert.match(contents, /"frameLog"/);
-    await writeFile(log, contents.replace('"frameLog"', '"frameL0g"'));
+    assert.match(contents, /"action":"left"/);
+    assert.doesNotMatch(contents, /"frameLog"|"boardTemplates"|"history"|"frames"|"colored_level"/);
+    await writeFile(log, contents.replace('"action":"left"', '"action":"down"'));
+    await assert.rejects(player.chunk(directory, { window: 'live' }), /verification|integrity|checkpoint/i);
     await assert.rejects(game.constructor.open(install.project, directory), /verification|integrity|checkpoint/i);
   });
 });

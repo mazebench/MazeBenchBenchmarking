@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, writeFile, rm, appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { recoverCodexResourceProbe, blockedResourceProbe, interruptedProbeCall, resourceProbeFailure } from '../benchmarking/recover-codex-resource-probe.mjs';
+import { recoverCodexResourceProbe, blockedResourceProbe, interruptedProbeCall, rejectedResourceCall, resourceProbeFailure } from '../benchmarking/recover-codex-resource-probe.mjs';
 import { CodexVisionAutoRecovery } from '../benchmarking/codex-vision-auto-recovery.mjs';
 import { createRunIntegrity } from '../benchmarking/v1/integrity.mjs';
 import { writeDirectToolModelCatalog } from '../benchmarking/v1/supervisor.mjs';
@@ -17,6 +17,36 @@ const probe = () => ({ type: 'item.started', _received_at: at, item: { id: 'item
 const call = () => ({ type: 'response_item', timestamp: at, payload: { type: 'function_call', name: 'list_mcp_resources', arguments: '{}', call_id: 'call_probe' } });
 const hash = b => createHash('sha256').update(b).digest('hex');
 const json = async p => JSON.parse(await readFile(p, 'utf8'));
+const readError = 'Capability boundary violation: unexpected tool_call (read_mcp_resource). Run invalidated.';
+const rejected = { type: 'item.completed', _received_at: at, item: { type: 'tool_call', id: 'item_3', tool: 'read_mcp_resource' } };
+const exchange = () => [
+  { type: 'response_item', timestamp: at, payload: { type: 'function_call', name: 'read_mcp_resource', call_id: 'bad',
+    arguments: JSON.stringify({ server: 'mcp__mazebench', uri: 'unavailable' }) } },
+  { type: 'token_usage_record', timestamp: at, payload: { thread_id: thread } },
+  { type: 'response_item', timestamp: at, payload: { type: 'function_call_output', call_id: 'bad',
+    output: "unknown MCP server 'mcp__mazebench' for the selected environment" } },
+  { type: 'event_msg', timestamp: at, payload: { type: 'token_count' } }
+];
+const lines = entries => entries.map(e => JSON.stringify(e) + '\n').join('');
+
+test('only a matching local rejection permits a completed resource request to be discarded', () => {
+  assert(resourceProbeFailure(readError));
+  assert(rejectedResourceCall(exchange(), rejected, thread));
+  for (const mutate of [
+    xs => { xs[2].payload.output = 'resource data'; },
+    xs => { xs[2].payload.call_id = 'other'; },
+    xs => { xs[1].payload.thread_id = 'other'; },
+    xs => { xs[0].payload.arguments = '{"server":"other","uri":"unavailable"}'; },
+    xs => { xs[0].payload.name = 'shell'; },
+    xs => { xs[2].timestamp = '2026-10-26T02:00:00Z'; },
+    xs => { xs.pop(); },
+    xs => { xs.push(call()); }
+  ]) {
+    const records = exchange(); mutate(records);
+    assert(!rejectedResourceCall(records, rejected, thread));
+  }
+  assert(!rejectedResourceCall(exchange(), { ...rejected, item: { ...rejected.item, result: 'data' } }, thread));
+});
 
 test('only unfinished empty resource discovery is recoverable', () => {
   assert(blockedResourceProbe(probe())); assert(interruptedProbeCall(call(), probe())); assert(resourceProbeFailure(error));
@@ -46,6 +76,47 @@ async function signedFixture(t) {
   await writeFile(session, prefix + JSON.stringify(call()) + '\n');
   return { directory, codexHome, session, prefix, metadata, args: { root, directory, codexHome, apply: true, assertInactive: async () => {} } };
 }
+
+test('automatic recovery resumes a signed Vision run after a rejected read and retains only the discarded suffix as backup for large sessions', async t => {
+  const f = await signedFixture(t);
+  const meta = { ...f.metadata, error: readError };
+  const prefix = f.prefix + lines([{ type: 'response_item', payload: { type: 'message', content: 'a'.repeat(17 * 1024 * 1024) } }]);
+  const log = lines([{ type: 'thread.started', thread_id: thread }, rejected]);
+  const activity = action_count_after => lines([{ status: 'completed', completed_at: at, action_count_after }]);
+  const write = (name, value) => writeFile(path.join(f.directory, name), value);
+  await write('agent-events.jsonl', log);
+  await write('tool-activity.jsonl', activity(2));
+  await write('integrity-violation.json', JSON.stringify({ error: readError }));
+  await write('run.json', JSON.stringify(meta));
+  await writeFile(f.session, prefix + lines(exchange()));
+  await assert.rejects(recoverCodexResourceProbe(f.args), /not settled/);
+  await write('tool-activity.jsonl', activity(1));
+  let time = Date.parse(at), resumed = 0;
+  const c = new CodexVisionAutoRecovery(root, { recordsRoot: path.dirname(f.directory),
+    stateRoot: path.join(f.directory, 'test-controller'), delays: [100], now: () => time,
+    repair: opts => recoverCodexResourceProbe({ ...opts, codexHome: f.codexHome }),
+    request: async (runId, action) => {
+      const m = await json(path.join(f.directory, 'run.json'));
+      assert.equal(runId, id);
+      if (action) {
+        assert.equal(action, 'resume'); assert.equal(m.status, 'paused');
+        await verifyVisionIntegrity(root, f.directory, m);
+        assert.equal(m.codex_thread_id, thread);
+        resumed++;
+      }
+      return { ...m, runner_active: !!action };
+    } });
+  t.after(() => c.close());
+  await c.enroll(meta);
+  await c.tick(); assert.equal(c.status(id).state, 'waiting');
+  time += 101; await c.tick();
+  assert.equal(resumed, 1);
+  const backup = path.join(f.directory, 'repairs', 'resource-probe-' + hash(JSON.stringify(rejected)));
+  assert.equal(await readFile(path.join(backup, 'session.suffix.jsonl'), 'utf8'), lines(exchange()));
+  assert.equal(hash(await readFile(f.session)), hash(prefix));
+  assert.equal(await readFile(path.join(f.directory, 'agent-events.jsonl'), 'utf8'), log);
+  assert.equal((await json(path.join(backup, 'audit.json'))).action_count, 1);
+});
 
 test('audited recovery truncates only the unexecuted call and preserves signed moves and history', async t => {
   const f = await signedFixture(t), files = ['integrity.json', 'checkpoint.json', 'game-state.json', 'summary.json', 'display.json', 'agent-events.jsonl', 'prompt.md'];

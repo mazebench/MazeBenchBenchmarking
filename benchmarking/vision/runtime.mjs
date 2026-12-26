@@ -29,6 +29,7 @@ export class VisionRuntime extends BenchmarkGameRuntime {
       ...(this.internal.actions.at(-1)?.roomUpdated?{operator_notice:'The operator updated this room. Inspect the current board before continuing.'}:{}),action_count:count,action_limit:this.internal.actionLimit,
       game_status:this.status(),room:label(this.room),gems_collected:this.internal.gemsCollected.length,gems_total:100,
       rooms_visited:this.internal.visitedRooms.length,visited_rooms:this.internal.visitedRooms.map(f=>label(this.assets.roomsByFile.get(f))).sort(),
+      ...this.portalStatus?.(),
       camera:{yaw:this.internal.yaw,pitch:this.internal.pitch},image_record:frames?.at(-1)?.record||'current_board.png',
       recent_actions:this.internal.actions.slice(-12).map(visionAction),records:{read_with:'maze_observe({record: <path>})',files:this.recordIndex()}};
   }
@@ -51,7 +52,8 @@ export class VisionRuntime extends BenchmarkGameRuntime {
         const stem=`move_${count}/frame_${String(index).padStart(4,'0')}`;
         const record=`move_history/${stem}.png`;
         const projected=this.assets.engine.roomFromState(frame.state,frame.room);
-        const source={room:{width:projected.width,height:projected.height,objects:projected.objects},blocks:this.assets.blocks,
+        const source={room:{width:projected.width,height:projected.height,objects:projected.objects,
+          ...(projected.portal ? {portal:projected.portal} : {})},blocks:this.assets.blocks,
           camera:frame.camera||{yaw:this.internal.yaw,pitch:this.internal.pitch}};
         const bytes=JSON.stringify(source);
         await write(`vision-source/${stem}.json`,bytes);

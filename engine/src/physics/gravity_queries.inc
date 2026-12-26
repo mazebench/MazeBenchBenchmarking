@@ -43,7 +43,8 @@ bool ObjectsNeedGravityTick(
     int32_t count,
     int32_t width,
     int32_t height,
-    bool rebuild_spatial_index = true) {
+    bool rebuild_spatial_index = true,
+    int32_t player_carrier = -1) {
   // Carrier rejection can restore a body after an earlier translation built
   // the index. Rebuild here so the final quiescence decision never observes a
   // ghost support at a body's former coordinate.
@@ -71,7 +72,7 @@ bool ObjectsNeedGravityTick(
       if (g_object_gravity_armed[object] != 0 &&
           g_object_falling[object] != 0) {
         if (ObjectHasStableDirectSupport(
-                voxels, object, width, height)) {
+                voxels, object, width, height, player_carrier)) {
           g_object_falling[object] = 0;
           cleared_falling = true;
           continue;

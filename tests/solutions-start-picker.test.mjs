@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { StartRoomPicker, startingRoomChoices, matchesRoom, savedSolutionSummary, drawRoomPreview } from '../solutions/v1/start-room-picker.mjs';
+import { StartRoomPicker, startingRoomChoices, matchesRoom, olderProjectChoices, savedSolutionSummary, drawRoomPreview } from '../solutions/v1/start-room-picker.mjs';
 
 const blocks=[{id:'p',roleId:'player'},{id:'g',roleId:'goal'}];
 const room=(id,columnIndex,rowIndex,start=true)=>({fileName:id,position:[String.fromCharCode(72+columnIndex),String.fromCharCode(73+rowIndex)],columnIndex,rowIndex,width:16,height:16,objects:[...(start?[{blockId:'p',x:2,y:3,z:0}]:[]),{blockId:'g',x:4,y:5,z:1}]});
@@ -65,6 +65,15 @@ test('slow saved-progress reads cannot overwrite a newer selection or a closed d
 test('saved-progress summaries count unfinished moves without replaying routes',()=>{
   assert.equal(savedSolutionSummary(null),null);
   assert.deepEqual(savedSolutionSummary({routes:[{actions:['up','down']},{actions:['right']}],draft:{actions:['left','up']}}),{runs:2,moves:5});
+});
+
+test('earlier saves distinguish H×I and other starting rooms without exposing current keys or active-room pointers',()=>{
+  const current='a'.repeat(64),old='b'.repeat(64);
+  const keys=[current,`${current}:b`,old,`${old}:b`,`active:${old}`,42,null,'unrelated'];
+  assert.deepEqual(olderProjectChoices(keys,current,world),[
+    {key:old,label:'H×I · bbbbbbbbbbbb'},
+    {key:`${old}:b`,label:'J×I · bbbbbbbbbbbb'}
+  ]);
 });
 
 test('a new run suggests its previous starting room without presenting it as a current solution',async()=>{

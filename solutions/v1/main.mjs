@@ -1,4 +1,4 @@
-import { loadMainWorldV2 } from '../../render/v1/voxel-world-v2.mjs';
+import { loadBrowserWorld } from '../../ui/browser-world.mjs';
 import { NumberedMazeRenderer } from '../../ui/numbered-maze-renderer.mjs';
 import { installTruncateControls } from '../../ui/truncate-controls.mjs';
 import { roomContextWorld } from '../../render/v1/room-context.mjs';
@@ -7,7 +7,7 @@ import { bindCameraHold } from '../../render/v1/camera-controls.mjs';
 import { cameraRelativeMoveDirection } from '../../play/v1/camera-relative-input.mjs';
 import { readProject, readProjectKeys, saveProject, deleteProject } from './storage.mjs';
 import { SolutionRestartController } from './restart.mjs';
-import { StartRoomPicker } from './start-room-picker.mjs';
+import { StartRoomPicker, olderProjectChoices, savedSolutionSummary } from './start-room-picker.mjs';
 import { playSolutionFrames } from './animation.mjs';
 import { MoveSequencePlayer, parseMoveSequence } from '../../ui/move-sequence.mjs';
 
@@ -86,7 +86,7 @@ function disableControl(control,unavailable=false,pending=busy){
 function setBusy(value){
   busy=value||sequencePlayer.running||restartController.stopped;
   if(busy&&hoverKey!==null)selectTarget();
-  document.querySelectorAll('[data-direction],#search-time,#find-gem,#find-target,#export,#full-solution,.spot,.spawn-setup,.route-row button').forEach(button=>disableControl(button));
+  document.querySelectorAll('[data-direction],#search-time,#find-gem,#find-target,#find-portal,#older-saves,#export,#full-solution,.spot,.spawn-setup,.route-row button').forEach(button=>disableControl(button));
   disableControl($('undo'),!snapshot?.canUndo);
   disableControl($('restart-solution'),!fingerprint||!solutionStartRoom,restartController.restarting);
   for(const [id,button]of mapButtons)button.disabled=busy||!snapshot?.visitedRooms.includes(id);
@@ -117,7 +117,7 @@ async function action(type,payload={},success){
     if(type==='import'&&['WORLD_MISMATCH','ENGINE_MISMATCH'].includes(error.code)){
       pendingImport=payload;$('import-world-file').textContent=payload.fileName;
       $('import-world-title').textContent=error.code==='ENGINE_MISMATCH'?'Recheck with the current engine?':'Recheck with the current world?';
-      $('import-world-description').textContent=`${error.code==='ENGINE_MISMATCH'?'The engine has':'The rooms or engine have'} changed since this file was saved. Replay the saved moves with the current engine and rooms to rebuild visited rooms, entrances, and collected gems. Invalid moves or saved spawns will be skipped, and replay will continue from the last valid position. A small notice will show what was removed.`;
+      $('import-world-description').textContent='Replay the saved moves with the current rooms, physics and portal rules. A visit alone no longer unlocks a teleport. Invalid moves or saved spawns will be skipped, and replay will continue from the last valid position. The original stays unchanged.';
       $('import-world-dialog').showModal();
     }
   }
@@ -128,7 +128,7 @@ const roomById=id=>world.rooms.find(r=>r.fileName===id);
 function showBoard(roomId,state=null){
   const room=roomById(roomId);if(!room)return;
   const collected=new Set(snapshot?.collectedGems||[]);
-  const rendered=state?roomFromEngineStateV1(state,room):{...room,objects:room.objects.filter((o,i)=>!collected.has(`${room.fileName}:${i}`))};
+  const rendered=state?roomFromEngineStateV1(state,room):{...room,objects:room.objects.filter((o,i)=>o.blockId!=='player'&&!collected.has(`${room.fileName}:${i}`))};
   const context=roomContextWorld(world,room,rendered,{omitDimmedRoleIds:['player']});
   if(!renderer){
     renderer=new NumberedMazeRenderer($('room-canvas'),context,{mode:'play',pickVoxels:true,onSelect:chooseTile,onInspect:hoverTile});
@@ -188,39 +188,45 @@ function render(){
   $('map-room').textContent=label(room);
   const roomProgress=new Map(snapshot.roomProgress.map(p=>[p.room,p]));
   const roomGems=roomProgress.get(inspected);
+  const portals=new Set(snapshot.unlockedRooms);
+  $('portal-count').textContent=`${portals.size} portal${portals.size===1?'':'s'} unlocked`;
+  $('portal-note').textContent=!room.portal?'No portal in this room.':portals.has(inspected)?'Portal unlocked':
+    `Stand on the spiral at (${room.portal.x}, ${room.portal.y}, ${room.portal.z}) to unlock it.`;
+  $('find-portal').hidden=!room.portal||portals.has(inspected);
   $('map-gems').textContent=roomGems.total?`${roomGems.collected} / ${roomGems.total} gems collected · ${roomGems.remaining} left`:'No gems in this room';
   for(const [id,button] of mapButtons){
     const progress=roomProgress.get(id);
     button.disabled=busy||!progress.visited;
     button.classList.toggle('visited',progress.visited);
+    button.classList.toggle('unlocked',portals.has(id));
     button.classList.toggle('gems-remaining',progress.remaining>0);
     button.classList.toggle('gems-collected',progress.collected>0);
     button.classList.toggle('current',id===snapshot.room);button.classList.toggle('inspected',id===inspected);
     button.setAttribute('aria-pressed',String(id===inspected));
-    button.title=`Room ${label(roomById(id))} · ${progress.visited?'Visited':'Not visited'} · ${progress.total?`${progress.collected} / ${progress.total} gems collected, ${progress.remaining} left`:'No gems'}`;
+    button.title=`Room ${label(roomById(id))} · ${portals.has(id)?'Portal unlocked':progress.visited?'Visited':'Not visited'} · ${progress.total?`${progress.collected} / ${progress.total} gems collected, ${progress.remaining} left`:'No gems'}`;
     button.setAttribute('aria-label',button.title);
   }
   const spots=snapshot.spots.filter(s=>s.room===inspected&&s.accessible);
   $('spot-count').textContent=spots.length;$('spots').replaceChildren();
-  if(!spots.length)$('spots').append(Object.assign(document.createElement('p'),{className:'empty',textContent:'No authored start or discovered entrance yet. Find a route into this room.'}));
+  if(!spots.length)$('spots').append(Object.assign(document.createElement('p'),{className:'empty',textContent:'No entrance saved here yet.'}));
   for(const spot of spots){
     const button=document.createElement('button');button.className=`spot${spot.id===snapshot.source?' active':''}`;disableControl(button);
-    const title=document.createElement('strong');title.textContent=`${spot.kind==='start'?'Room start':'Room entrance'} · (${spot.position.x}, ${spot.position.y}, ${spot.position.z})`;
+    const title=document.createElement('strong');title.textContent=`${spot.kind==='start'?'Teleport':'Resume entrance'} · (${spot.position.x}, ${spot.position.y}, ${spot.position.z})`;
     const subtitle=document.createElement('span');subtitle.textContent=`${spot.setupBase==='game'?'Game start':`Go to room ${label(roomById(spot.setupRoom))}`}${spot.setupMoves?` + ${moves(spot.setupMoves)}`:''}`;
     button.append(title,subtitle);
     if(spot.entry&&JSON.stringify(spot.entry)!==JSON.stringify(spot.position)){const note=document.createElement('span');note.textContent=`Entered at (${spot.entry.x}, ${spot.entry.y}, ${spot.entry.z}); resumes after the move settles.`;button.append(note);}
-    button.addEventListener('click',()=>action('resume',{id:spot.id},()=>{target=null;showTarget();message('Room reset to this spot. Collected gems stay collected.');}));
+    button.addEventListener('click',()=>action('resume',{id:spot.id},()=>{target=null;showTarget();message(spot.kind==='start'?'Returned to the portal. Collected gems stay collected.':'Resumed the saved crossing. Full solution replays its setup moves.');}));
     const row=document.createElement('div');row.className='spawn-row';row.append(button);
     if(spot.kind!=='start'){const setup=document.createElement('button');setup.className='spawn-setup';setup.textContent='Setup';disableControl(setup);setup.setAttribute('aria-label',`View setup for ${title.textContent}, ${subtitle.textContent}`);setup.onclick=()=>openMoves(spot.id,true);row.append(setup);}
     $('spots').append(row);
   }
   $('route-count').textContent=snapshot.routes.length;
   $('routes').replaceChildren();
-  if(!snapshot.routes.length)$('routes').append(Object.assign(document.createElement('p'),{className:'empty',textContent:'Runs appear here when you reach a gem, enter another room, or finish a planned route.'}));
+  if(!snapshot.routes.length)$('routes').append(Object.assign(document.createElement('p'),{className:'empty',textContent:'Runs appear here when you reach a gem, unlock a portal, enter another room or finish a planned route.'}));
   for(const route of snapshot.routes.slice(-routeLimit).reverse()){
     const from=snapshot.spots.find(s=>s.id===route.from),to=snapshot.spots.find(s=>s.id===route.to),row=document.createElement('div');row.className='route-row';
     const copy=document.createElement('div'),title=document.createElement('strong'),detail=document.createElement('p');title.textContent=`${label(roomById(from.room))} → ${label(roomById(to.room))}`;
-    detail.textContent=`${route.label} · ${moves(route.moves)}${route.gems.length?` · ${route.gems.length} gem${route.gems.length===1?'':'s'}`:''}${route.accessible?'':' · Starting room not visited'}`;copy.append(title,detail);
+    detail.textContent=`${route.label} · ${moves(route.moves)}${route.gems.length?` · ${route.gems.length} gem${route.gems.length===1?'':'s'}`:''}${route.accessible?'':' · Portal locked'}`;copy.append(title,detail);
     const replay=document.createElement('button');replay.textContent='Replay';disableControl(replay);replay.addEventListener('click',()=>replayRoute(route.id));
     const showMoves=document.createElement('button');showMoves.textContent='Moves';disableControl(showMoves);showMoves.onclick=()=>openMoves(route.id);
     row.append(copy,showMoves,replay);$('routes').append(row);
@@ -318,10 +324,15 @@ $('confirm-restart').onclick=async()=>{
 $('cancel').onclick=()=>{worker.postMessage({type:'cancel'});replayGeneration++;message('Stopping…');};
 $('return-current').onclick=()=>inspect(snapshot.room);
 $('clear-target').onclick=()=>{target=null;showTarget();};
+$('find-portal').onclick=()=>{
+  const portal=roomById(inspected)?.portal;
+  if(!portal||busy)return;
+  target={kind:'location',room:inspected,...portal};showTarget();find({...target});
+};
 $('find-target').onclick=()=>{if(!target)return;target={...target,x:Number($('target-x').value),y:Number($('target-y').value),z:$('target-z').value===''?null:Number($('target-z').value)};showTarget();find(target);};
 for(const button of document.querySelectorAll('[data-direction]'))button.onclick=()=>action('move',{direction:cameraRelativeMoveDirection(button.dataset.direction,renderer?.heading||0)});
 window.addEventListener('keydown',event=>{
-  if(event.defaultPrevented||event.altKey||['INPUT','SELECT','TEXTAREA'].includes(event.target.tagName)||event.target.isContentEditable||$('moves-dialog').open||$('restart-dialog').open||$('start-dialog').open||$('import-replace-dialog').open||$('import-world-dialog').open)return;
+  if(event.defaultPrevented||event.altKey||['INPUT','SELECT','TEXTAREA'].includes(event.target.tagName)||event.target.isContentEditable||document.querySelector('dialog[open]'))return;
   if(event.key.toLowerCase()==='z'&&!event.shiftKey){event.preventDefault();if(!event.repeat&&snapshot?.canUndo)action('undo');return;}
   if(event.metaKey||event.ctrlKey)return;
   const direction={ArrowUp:'up',ArrowRight:'right',ArrowDown:'down',ArrowLeft:'left'}[event.key];
@@ -331,8 +342,11 @@ window.addEventListener('keydown',event=>{
 for(const [id,key,tap]of [['tilt-up','w'],['tilt-down','s'],['zoom-in','q',()=>renderer.zoomBy(.8)],['zoom-out','e',()=>renderer.zoomBy(1/.8)]])bindCameraHold($(id),{key,getRenderer:()=>renderer,tap});
 $('rotate-left').onclick=()=>renderer?.rotateCardinal(-1);$('rotate-right').onclick=()=>renderer?.rotateCardinal(1);
 $('import').onclick=()=>{if(!busy&&snapshot)$('import-file').click();};
-$('import-file').onchange=async()=>{
+$('import-file').onchange=()=>{
   const file=$('import-file').files[0];$('import-file').value='';
+  return prepareImport(file);
+};
+async function prepareImport(file){
   if(!file||busy||!snapshot)return;
   setBusy(true);
   message('Reading and checking your solution…');
@@ -350,25 +364,71 @@ $('import-file').onchange=async()=>{
     if(hasMoves){
       pendingImport=prepared;$('import-replace-description').textContent=`Room ${label(room)} already has saved moves. Importing ${file.name} will replace that room's solution on this device. Other starting rooms will stay as they are.`;
       $('import-replace-dialog').showModal();
-    }else importFile(prepared);
+    }else return importFile(prepared);
   }catch(error){message(error.message);setBusy(false);}
-};
+}
 function importFile(prepared,allowChanges=false){
-  solutionStartRoom=prepared.startRoom;
-  action('import',{...prepared,allowWorldChange:allowChanges,allowEngineChange:allowChanges},result=>{target=null;shownMoves=null;routeLimit=30;showTarget();message(`${result.message} Opened ${label(roomById(result.snapshot.startRoom))}.`);});
+  return action('import',{...prepared,allowWorldChange:allowChanges,allowEngineChange:allowChanges},result=>{
+    solutionStartRoom=result.snapshot.startRoom;
+    target=null;shownMoves=null;routeLimit=30;showTarget();
+    message(`${result.message} Opened ${label(roomById(solutionStartRoom))}.`);
+  });
 }
 $('cancel-import-replace').onclick=()=>{pendingImport=null;$('import-replace-dialog').close();};
 $('confirm-import-replace').onclick=()=>{
   const prepared=pendingImport;pendingImport=null;$('import-replace-dialog').close();
-  if(prepared)importFile(prepared);
+  if(prepared)return importFile(prepared);
 };
 $('import-replace-dialog').addEventListener('cancel',()=>{pendingImport=null;});
 $('cancel-import-world').onclick=()=>{pendingImport=null;$('import-world-dialog').close();};
 $('confirm-import-world').onclick=()=>{
   const prepared=pendingImport;pendingImport=null;$('import-world-dialog').close();
-  if(prepared){message('Rechecking your moves with the current engine and rooms…');importFile(prepared,true);}
+  if(prepared){message('Rechecking your moves with the current engine and rooms…');return importFile(prepared,true);}
 };
 $('import-world-dialog').addEventListener('cancel',()=>{pendingImport=null;});
+function downloadJSON(name,data){
+  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+  link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+let olderSelection=null,olderRead=0;
+async function listOlderSaves(){
+  const choices=olderProjectChoices(await readProjectKeys(),fingerprint,world);
+  if(!choices.length||restartController.stopped)return;
+  $('older-key').replaceChildren(...choices.map(({key,label})=>Object.assign(document.createElement('option'),{value:key,textContent:label})));
+  $('older-saves').hidden=$('start-older-saves').hidden=false;
+}
+async function selectOlderSave(){
+  const key=$('older-key').value,request=++olderRead;
+  olderSelection=null;
+  $('older-recheck').disabled=$('older-download').disabled=true;
+  $('older-summary').textContent='Reading the selected save…';
+  try{
+    const saved=await readProject(key);
+    if(request!==olderRead)return;
+    if(!saved)throw new Error('This save is no longer available.');
+    const {runs,moves:count}=savedSolutionSummary(saved);
+    const room=roomById(saved.startRoom||defaultStartRoom());
+    const name=`mazebench-solutions-${room?.position.join('x')||'unknown'}-${key.slice(0,12)}.json`;
+    olderSelection={saved,name};
+    $('older-download').disabled=false;
+    $('older-recheck').disabled=!room;
+    $('older-summary').textContent=`${number(runs)} saved run${runs===1?'':'s'} · ${moves(count)}${room?'':' · Starting room missing from this version'}`;
+  }catch(error){if(request===olderRead)$('older-summary').textContent=error.message;}
+}
+$('older-saves').onclick=$('start-older-saves').onclick=()=>{
+  if(busy)return;
+  $('older-dialog').showModal();return selectOlderSave();
+};
+$('older-key').onchange=selectOlderSave;
+$('older-close').onclick=()=>$('older-dialog').close();
+$('older-dialog').addEventListener('close',()=>{if(!$('older-dialog').open){olderRead++;olderSelection=null;}});
+$('older-download').onclick=()=>{if(olderSelection)downloadJSON(olderSelection.name,olderSelection.saved);};
+$('older-recheck').onclick=()=>{
+  if(!olderSelection||busy)return;
+  const {name,saved}=olderSelection;
+  $('older-dialog').close();if($('start-dialog').open)$('start-dialog').close();
+  return prepareImport({name,text:()=>JSON.stringify(saved)});
+};
 function chooseStartingRoom(){
   if(busy)return;
   startPicker??=new StartRoomPicker({document,world,readProject,readProjectKeys,projectKey});
@@ -387,19 +447,22 @@ $('confirm-start').onclick=async()=>{
     snapshot=result.snapshot;inspected=snapshot.room;target=null;shownMoves=null;routeLimit=30;importNotice(null);render();
     await restartController.save(()=>saveProject(activeKey(),room));
     message(saved?`Your solution starting in ${label(roomById(room))} is ready.`:`New solution starting in ${label(roomById(room))}. Tap a tile or find a route.`);
-  }catch(error){message(error.message);}
+  }catch(error){solutionStartRoom=snapshot.startRoom;message(error.message);}
   finally{setBusy(false);}
 };
 $('export').onclick=()=>action('export',{},data=>{
-  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`mazebench-solutions-${label(roomById(snapshot.startRoom)).replace('×','x')}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message(data.fullSolution.complete?'Runs and verified full solution exported.':'Runs exported with the verified solution so far. Unincluded runs are listed separately.');
+  downloadJSON(`mazebench-solutions-${roomById(snapshot.startRoom).position.join('x')}.json`,data);
+  message(data.fullSolution.complete?'Runs and verified full solution exported.':'Runs exported with the verified solution so far. Unincluded runs are listed separately.');
 });
 try{
-  world=await loadMainWorldV2((done,total)=>{$('load-progress').max=total;$('load-progress').value=done;});
+  world=await loadBrowserWorld((done,total)=>{$('load-progress').max=total;$('load-progress').value=done;});
   const initial=await request('init',{world});fingerprint=initial.fingerprint;snapshot=initial.snapshot;inspected=snapshot.room;
   for(const room of [...world.rooms].sort((a,b)=>a.rowIndex-b.rowIndex||a.columnIndex-b.columnIndex)){
     const button=document.createElement('button');button.title=`Room ${label(room)}`;button.setAttribute('aria-label',button.title);button.disabled=true;button.onclick=()=>inspect(room.fileName);mapButtons.set(room.fileName,button);$('world-map').append(button);
   }
   render();$('loading').hidden=true;
+  // Failure to list older projects should never prevent a current save opening.
+  listOlderSaves().catch(()=>{});
   let needsStartingRoom=false;
   try{
     const lastRoom=await readProject(activeKey()),startRoom=roomById(lastRoom)?lastRoom:defaultStartRoom();

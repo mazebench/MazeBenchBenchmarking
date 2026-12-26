@@ -1,18 +1,18 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { safeDirectory } from '../v1/safe-files.mjs';
+import { expireBoards, publishBoard } from './gemini-boards.mjs';
 
 export const textResult = text => ({ content: [{ type: 'text', text }] });
 
-function clearViewerCache(directory) {
+function clearViewerCache(directory, images) {
   // Gateway pages and the restricted PNG viewer are alternate read paths.
-  for (const folder of ['response-pages', 'vision-images']) {
-    if (!existsSync(path.join(directory, folder))) continue;
-    const safe = safeDirectory(directory, folder);
-    for (const name of readdirSync(safe)) {
-      if (/^[a-f0-9]{64}\.(png|txt)$/.test(name)) unlinkSync(path.join(safe, name));
-    }
+  if (images) expireBoards(directory, images);
+  if (!existsSync(path.join(directory, 'response-pages'))) return;
+  const safe = safeDirectory(directory, 'response-pages');
+  for (const name of readdirSync(safe)) {
+    if (/^[a-f0-9]{64}\.txt$/.test(name)) unlinkSync(path.join(safe, name));
   }
 }
 
@@ -43,12 +43,13 @@ export async function projection(context, { step, frame } = {}) {
   const status = {
     room: current.room,
     gems_collected: current.gems_collected + '/' + current.gems_total,
-    dead: current.game_status === 'dead' || runtime.internal.actions.at(-1)?.died === true
+    dead: current.game_status === 'dead' || runtime.internal.actions.at(-1)?.died === true,
+    ...(typeof current.portal_unlocked === 'boolean' ? { portal_unlocked: current.portal_unlocked } : {})
   };
   return { content: [{ type: 'text', text: JSON.stringify(status) }, ...board.content] };
 }
 
-async function boardResult({ runtime, renderer, configuration, activity }, record, current) {
+async function boardResult({ runtime, renderer, configuration, activity, directory }, record, current) {
   if (!renderer) {
     if (current) return textResult(current.level);
     const { content } = await runtime.readRecord(record);
@@ -58,14 +59,11 @@ async function boardResult({ runtime, renderer, configuration, activity }, recor
   const png = await renderer.render((await runtime.readRecord(current?.image_record ?? record)).frame);
   const sha = createHash('sha256').update(png).digest('hex');
   const viewer = configuration.provider === 'antigravity';
+  const file = viewer && publishBoard(directory, configuration.image_directory, png, sha);
   activity({ at: new Date().toISOString(), type: 'vision_image', record, sha256: sha, bytes: png.length,
+    ...(file ? { filename: path.basename(file) } : {}),
     delivery: viewer ? 'restricted-image-viewer' : 'mcp-image' });
-  if (viewer) {
-    const file = path.join(configuration.image_directory, sha + '.png');
-    try { writeFileSync(file, png, { flag: 'wx', mode: 0o400 }); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
-    return textResult(file);
-  }
+  if (viewer) return textResult(file);
   return { content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }] };
 }
 
@@ -89,7 +87,7 @@ export async function gameCall(context, name, input) {
 
   // The checkpoint journal authenticates this scalar with every accepted
   // move, including a partially completed submission on interrupt.
-  if (configuration.provider === 'antigravity') clearViewerCache(directory);
+  if (configuration.provider === 'antigravity') clearViewerCache(directory, configuration.image_directory);
   const state = runtime.internal;
   const { actionCount, submissionStart, submittedCommands } = state;
   state.submissionStart = actionCount;

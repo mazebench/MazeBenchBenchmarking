@@ -20,5 +20,6 @@ export async function replayAscii(movie, world, clip, local) {
   });
   const render = world.asciiRenderer === 2 ? renderAsciiFrameV2 : renderAsciiFrameV1;
   const seedOptions = world.characterSeed ? {hideNames:true, hideNamesSeed:world.characterSeed} : {};
-  return render({...room,objects},world.blocks,{...seedOptions, ...(frame.camera || {yaw:0,pitch:1})});
+  const portal = Object.hasOwn(frame, 'portal') ? frame.portal : room.portal;
+  return render({...room,objects,portal},world.blocks,{...seedOptions, ...(frame.camera || {yaw:0,pitch:1})});
 }

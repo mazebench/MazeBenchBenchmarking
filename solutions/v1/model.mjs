@@ -1,18 +1,25 @@
 import { ConnectedWorldSessionV1 } from '../../play/current/connected-world-session.mjs';
+import { playerOnPortal, portalForRoom } from '../../play/current/room-portals.mjs';
 import { engineRoleIdForObject, engineGenericIdForObject } from '../../engine/current/adapter.mjs';
 import { ENGINE_WASM_SHA256 } from '../../engine/current/build-info.mjs';
 import { replaySolutionImport } from './import-replay.mjs';
 
 export const DIRECTIONS = ['up', 'right', 'down', 'left'];
 export const FORMAT = 'mazebench-solutions-v1';
+const ROOM_COMMAND_RULE = 'portal-v1';
 const clone = value => structuredClone(value);
 const inside = (o, state) => o.x >= 0 && o.y >= 0 && o.x < state.width && o.y < state.height && o.z !== -2147483648;
 export const roomLabel = room => room.position.join('×');
 
 export async function worldFingerprint(world) {
-  const source = JSON.stringify({ engine: ENGINE_WASM_SHA256,
-    blocks: world.blocks.map(({id, roleId, visual}) => ({id, roleId, kind: visual?.kind})),
-    rooms: world.rooms.map(({fileName, position, width, height, objects}) => ({fileName, position, width, height, objects})) });
+  // A new rule set gets its own IndexedDB key. Old collections stay available
+  // for explicit import and rechecking even when the physics WASM is unchanged.
+  const source = JSON.stringify({ engine: ENGINE_WASM_SHA256, roomCommands: ROOM_COMMAND_RULE,
+    blocks: world.blocks.map(({id, roleId, visual}) => ({id, roleId, kind: visual?.kind, height: visual?.height})),
+    rooms: world.rooms.map(room => {
+      const {fileName, position, width, height, objects} = room;
+      return {fileName, position, width, height, objects, portal: portalForRoom(room)};
+    }) });
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
   return [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2, '0')).join('');
 }
@@ -50,7 +57,10 @@ export class SolutionsModel {
       if (!this.player(state)) continue;
       const spot = { id: `start:${room.fileName}`, kind: 'start', room: room.fileName, state, collected: [],
         proven: room === this.root, path: room === this.root ? [] : null, route: null, entry: null };
-      this.spots.set(spot.id, spot); this.spotKeys.set(this.key(spot), spot.id);
+      this.spots.set(spot.id, spot);
+      // An unsupported authored start can be a local project's initial board.
+      // Never merge a physical endpoint with an unavailable teleport anchor.
+      if (portalForRoom(room)) this.spotKeys.set(this.key(spot), spot.id);
     }
     const start = this.spots.get(`start:${this.root.fileName}`);
     if (!start) throw new Error(`Room ${roomLabel(this.root)} needs an authored player start.`);
@@ -81,7 +91,7 @@ export class SolutionsModel {
     for (const frame of frames) {
       const name = frame.room.fileName;
       if (name !== prior) {
-        // Only a room where the command settles unlocks a start or resume spot.
+        // Only a room where the command settles can create an entrance.
         // Keep the last entry coordinate if momentum leaves and re-enters it.
         if (name === finalRoom) entrance = {room:name, position:this.position(frame.state)};
         prior=name;
@@ -92,6 +102,7 @@ export class SolutionsModel {
     const result = { room: finalRoom, state: simulation.final, collected: [...collected].sort(), crossings: entrance ? [entrance] : [],
       gained: [...collected].filter(id => !node.collected.includes(id)) };
     result.changed = this.key(node) !== this.key(result);
+    result.portal = result.changed && playerOnPortal(this.rooms.get(finalRoom), this.player(result.state));
     // Only interactive playback opts in. Search nodes, undo history and saved
     // routes must not retain full animation traces for every attempted move.
     if(result.changed&&onFrame)for(const frame of frames)onFrame({room:frame.room.fileName,state:frame.state});
@@ -101,15 +112,10 @@ export class SolutionsModel {
     const spot=this.spots.get(id);
     if(!spot)throw new Error('Unknown spawn point.');
     const collected=[...new Set([...spot.collected,...(start?.collected||[])])].sort();
-    let state;
-    if(start?.reset) {
-      const room=this.rooms.get(spot.room);
-      state=this.engine.createState(room);
-      let player=this.player(state);
-      if(!player){player=clone(this.player(spot.state));state.objects.push(player);}
-      Object.assign(player,this.position(spot.state));
-    }else state=clone(spot.state);
-    state.objects=state.objects.filter(o=>!collected.includes(o.solutionObjectId));
+    // A route entrance is a branch point in a proven walk. Preserve pushes and
+    // mechanisms triggered by the crossing itself, even for a fresh resume.
+    const state=clone(spot.state);
+    state.objects=state.objects.filter(o=>this.role(o)!=='goal'||!collected.includes(o.solutionObjectId));
     return {room:spot.room,state,collected};
   }
   // Exact source restoration is reserved for saved-run replay and undo.
@@ -120,7 +126,7 @@ export class SolutionsModel {
   }
   resume(id) {
     const spot=this.spots.get(id);
-    if(!spot||!['start','entrance'].includes(spot.kind)||!this.canResume(id))throw new Error('Choose a start or entrance in a visited room.');
+    if(!spot||!this.canResume(id))throw new Error('Choose an unlocked portal or a saved entrance. Step on the spiral to unlock a portal.');
     this.commit('Manual route');
     return this.restoreSpot(id,{reset:true,collected:[...this.collectedGems]});
   }
@@ -136,8 +142,11 @@ export class SolutionsModel {
     const result = await this.step(this.current, direction,onFrame);
     if (!result.changed) return { snapshot: this.snapshot(), message: result.rejected || 'No change.', rejected: result.rejected || null };
     this.current = result; this.pending.push(direction); this.pendingSteps.push(result);
-    if (result.crossings.length || result.gained.length) this.commit(result.gained.length ? 'Gem route' : 'Room crossing');
-    return { snapshot: this.snapshot(), message: result.crossings.length ? `Entered ${roomLabel(this.rooms.get(result.room))}. Resume spot saved.` : result.gained.length ? 'Gem reached. Route saved.' : 'Move recorded.' };
+    const unlocked = result.portal && !this.unlockedRooms.has(result.room);
+    if (result.crossings.length || result.gained.length || unlocked) this.commit(result.gained.length ? 'Gem route' : unlocked ? 'Portal unlocked' : 'Room crossing');
+    const label = roomLabel(this.rooms.get(result.room));
+    return { snapshot: this.snapshot(), message: unlocked ? `Portal unlocked in ${label}. Route saved.` :
+      result.crossings.length ? `Entered ${label}. Entrance saved.` : result.gained.length ? 'Gem reached. Route saved.' : 'Move recorded.' };
   }
   addSpot(node, {route, path, kind='endpoint', entry=null, changes=null, setup=null}) {
     const key = this.key(node); let spot = this.spots.get(this.spotKeys.get(key));
@@ -161,9 +170,24 @@ export class SolutionsModel {
     const source = this.spots.get(this.source), actions = [...this.pending], routeId = `route:${this.routes.length+1}`;
     // Journal only collection changes; don't copy the entire graph per move.
     const changes={sequence:this.sequence,spots:new Map(),rooms:[],gems:[]};
-    const crossed = [], gained = new Set(), spawns=[];
+    const crossed = [], gained = new Set(), portals = new Set(), spawns=[];
     for (let i=0;i<this.pendingSteps.length;i++) {
-      const step = this.pendingSteps[i], path = source.proven ? [...source.path, ...actions.slice(0,i+1)] : null;
+      const step = this.pendingSteps[i];
+      if (!step.crossings.length && !step.gained.length && !step.portal) continue;
+      const path = source.proven ? [...source.path, ...actions.slice(0,i+1)] : null;
+      if (step.portal) {
+        portals.add(step.room);
+        const start = this.spots.get(`start:${step.room}`);
+        if (path && !start.proven) {
+          if (!changes.spots.has(start.id)) changes.spots.set(start.id, {...start});
+          start.proven = true;
+          start.route = routeId;
+          // An intervening push can make the board at activation different
+          // from the reset board used by a later room command.
+          start.path = this.key(step) === this.key(start) ? path
+            : [...path, `room ${this.rooms.get(step.room).position.join('x')}`];
+        }
+      }
       for (const crossing of step.crossings) {
         crossed.push({...crossing, move:i+1});
         if (path) { this.verifiedRooms.add(crossing.room); if (!this.roomProofs.has(crossing.room)) {this.roomProofs.set(crossing.room,path);changes.rooms.push(crossing.room);} }
@@ -180,7 +204,7 @@ export class SolutionsModel {
     const path = source.proven ? [...source.path,...actions] : null;
     const end = this.addSpot(this.current,{route:routeId,path,changes,setup:{from:this.source,actions}});
     if(!spawns.some(s=>s.id===end.id&&s.move===actions.length))spawns.push({id:end.id,move:actions.length});
-    const route = { id:routeId, from:this.source, to:end.id, actions, label, ...(this.sourceOptions?{start:clone(this.sourceOptions)}:{}), proven:source.proven, crossings:crossed, gems:[...gained],spawns };
+    const route = { id:routeId, from:this.source, to:end.id, actions, label, ...(this.sourceOptions?{start:clone(this.sourceOptions)}:{}), proven:source.proven, crossings:crossed, portals:[...portals], gems:[...gained],spawns };
     this.routes.push(route); this.routeChanges.push(changes);this.progressCache=null;
     // Keep just the latest route's states for instant repeated undo. Older
     // routes can rebuild this cache from their verified command sequence.
@@ -247,30 +271,37 @@ export class SolutionsModel {
   collectionProgress() {
     if(this.progressCache)return this.progressCache;
     const visited=new Set([this.root.fileName]),collected=new Set(),spots=new Set(),runs=new Set();
+    const portals=new Set(portalForRoom(this.root)?[this.root.fileName]:[]);
     const bySource=new Map(),queue=[`start:${this.root.fileName}`];
     for(const route of this.routes) {
       if(!bySource.has(route.from))bySource.set(route.from,[]);
       bySource.get(route.from).push(route);
     }
-    // A room start becomes available only after a physical visit. Old local
-    // branches stay locked until a connected run reaches their starting room.
+    // Visits and teleport permissions are separate. An inaccessible branch
+    // cannot use its own moves to bootstrap its starting portal.
     for(let i=0;i<queue.length;i++) {
       const id=queue[i];if(spots.has(id)||!this.spots.has(id))continue;
       spots.add(id);
       for(const route of bySource.get(id)||[]) {
         runs.add(route.id);
-        for(const crossing of route.crossings)if(!visited.has(crossing.room)) {
-          visited.add(crossing.room);queue.push(`start:${crossing.room}`);
+        for(const crossing of route.crossings)visited.add(crossing.room);
+        for(const room of route.portals)if(!portals.has(room)) {
+          portals.add(room);queue.push(`start:${room}`);
         }
         for(const gem of route.gems)collected.add(gem);
         for(const spawn of route.spawns)queue.push(spawn.id);
       }
     }
-    return this.progressCache={visited,collected,spots,runs};
+    return this.progressCache={visited,portals,collected,spots,runs};
   }
   get visitedRooms() {return this.collectionProgress().visited;}
+  get unlockedRooms() {return this.collectionProgress().portals;}
   get collectedGems() {return this.collectionProgress().collected;}
-  canResume(id) {return this.collectionProgress().spots.has(id);}
+  canResume(id) {
+    const spot=this.spots.get(id);
+    if (spot?.kind==='start') return this.unlockedRooms.has(spot.room);
+    return spot?.kind==='entrance' && this.collectionProgress().spots.has(id);
+  }
   clearRuns() {
     const deleted=this.routes.length;
     // Replace the whole collection so drafts, spawn setups, proofs and undo
@@ -296,21 +327,23 @@ export class SolutionsModel {
     const warnings=await replaySolutionImport(imported,saved,progress,{directions:DIRECTIONS,rebaseLedger:changed});
     await imported.refreshCurrentGems();
     Object.assign(this,imported);
-    return {snapshot:this.snapshot(),warnings,message:`Imported ${this.routes.length} run${this.routes.length===1?'':'s'}${changed?engineChanged?' and rechecked them with the current engine and rooms':' and rechecked them against the edited world':''}.`};
+    const recheck=engineChanged?'with the current engine and rooms':'against the edited world and portal rules';
+    return {snapshot:this.snapshot(),warnings,message:`Imported ${this.routes.length} run${this.routes.length===1?'':'s'}${changed?' after rechecking '+recheck:''}.`};
   }
   snapshot() {
     const source=this.spots.get(this.source),progress=this.collectionProgress();
     return { startRoom:this.root.fileName, room:this.current.room, state:this.current.state, position:this.position(this.current.state), source:this.source, pending:[...this.pending], proven:source.proven,canUndo:this.pending.length>0||Boolean(this.undoRoute()),
       pathLength:source.proven ? source.path.length+this.pending.length : null,
-      spots:[...this.spots.values()].map(({state,path,setup,...spot})=>{const recipe=this.spawnRecipe(spot.id);return {...spot,accessible:progress.spots.has(spot.id)&&['start','entrance'].includes(spot.kind),position:this.position(state),moves:path?.length??null,setupBase:recipe.base,setupRoom:recipe.room,setupMoves:recipe.actions.length};}),
+      spots:[...this.spots.values()].map(({state,path,setup,...spot})=>{const recipe=this.spawnRecipe(spot.id);return {...spot,accessible:this.canResume(spot.id),position:this.position(state),moves:path?.length??null,setupBase:recipe.base,setupRoom:recipe.room,setupMoves:recipe.actions.length};}),
       routes:this.routes.map(({actions,...route})=>({...route,accessible:progress.runs.has(route.id),moves:actions.length})),
-      visitedRooms:[...progress.visited],collectedGems:[...progress.collected],
+      visitedRooms:[...progress.visited],unlockedRooms:[...progress.portals],collectedGems:[...progress.collected],
       roomProgress:[...this.goalIds].map(([room,ids])=>{const collected=ids.filter(id=>progress.collected.has(id)).length;return {room,visited:progress.visited.has(room),total:ids.length,collected,remaining:ids.length-collected};}),
       verifiedRooms:[...this.verifiedRooms], verifiedGems:[...this.verifiedGems],
       roomCount:this.rooms.size, gemCount:[...this.goalIds.values()].reduce((n,ids)=>n+ids.length,0) };
   }
-  save() { return {format:FORMAT, fingerprint:this.fingerprint, startRoom:this.root.fileName, routes:this.routes.map(({from,actions,label,start})=>({from,actions:[...actions],label,...(start?{start:clone(start)}:{})})), draft:{from:this.source,actions:[...this.pending],...(this.sourceOptions?{start:clone(this.sourceOptions)}:{})}}; }
-  export() { const saved=this.save();return {...saved, engine:ENGINE_WASM_SHA256, exportedAt:new Date().toISOString(),
+  get provenance() { return {engine:ENGINE_WASM_SHA256,fingerprint:this.fingerprint,roomCommandRule:ROOM_COMMAND_RULE}; }
+  save() { return {format:FORMAT, ...this.provenance, startRoom:this.root.fileName, routes:this.routes.map(({from,actions,label,start})=>({from,actions:[...actions],label,...(start?{start:clone(start)}:{})})), draft:{from:this.source,actions:[...this.pending],...(this.sourceOptions?{start:clone(this.sourceOptions)}:{})}}; }
+  export() { const saved=this.save();return {...saved, exportedAt:new Date().toISOString(),
     routes:saved.routes.map((route,i)=>({...route,to:this.routes[i].to,spawns:clone(this.routes[i].spawns)})),
     spawnSetups:[...this.spots.values()].filter(spot=>['start','entrance'].includes(spot.kind)&&this.canResume(spot.id)).map(spot=>({id:spot.id,room:spot.room,position:this.position(spot.state),setup:this.spawnRecipe(spot.id)})),
     roomProofs:Object.fromEntries(this.roomProofs), gemProofs:Object.fromEntries(this.gemProofs),
@@ -320,14 +353,27 @@ export class SolutionsModel {
     if ((saved.startRoom||this.world.rooms.find(r=>r.position.join('x')==='HxI')?.fileName)!==this.root.fileName) throw new Error('This solution starts in another room.');
     // Room edits can renumber gem object IDs. Rebuild each reset's ledger from
     // replayed collections instead of reusing IDs from the previous geometry.
-    const sourceOptions=start=>rebaseLedger&&start?.collected?{...start,collected:[...this.collectedGems]}:start;
+    const restoreSource=(id,start)=>{
+      const spot=this.spots.get(id), progress=this.collectionProgress();
+      if (!spot || !progress.spots.has(id) || (start?.reset && !this.canResume(id)) ||
+          (spot.kind==='start' && id!==this.source && !this.canResume(id))) {
+        throw new Error('The saved route requests a locked portal or an unverified entrance.');
+      }
+      if (start?.collected) {
+        if (rebaseLedger) start={...start,collected:[...progress.collected]};
+        else if (!Array.isArray(start.collected) || start.collected.some(gem=>!progress.collected.has(gem))) {
+          throw new Error('The saved route claims a gem that has not been collected.');
+        }
+      }
+      this.restoreSpot(id,start);
+    };
     for (const [i,route] of saved.routes.entries()) {
-      try{this.restoreSpot(route.from,sourceOptions(route.start));await this.applyRoute(route.actions,route.label);}
+      try{restoreSource(route.from,route.start);await this.applyRoute(route.actions,route.label);}
       catch(error){throw new Error(`Run ${i+1} could not be replayed: ${error.message}`);}
       progress(i+1,saved.routes.length);
     }
     if (saved.draft) {
-      this.restoreSpot(saved.draft.from,sourceOptions(saved.draft.start));
+      restoreSource(saved.draft.from,saved.draft.start);
       for (const action of saved.draft.actions) {
         const step=await this.step(this.current,action);
         if (!step.changed) throw new Error('Saved draft could not be replayed.');

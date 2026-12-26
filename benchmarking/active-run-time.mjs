@@ -52,6 +52,40 @@ export function consumeRecoveryEvent(clock, event) {
   clock.last = at;
 }
 
+// Use the same bounds and merged gaps for token samples and comparison milestones.
+export function activeTimeAt(axis, at) {
+  const end = Math.min(at, axis.started_at + axis.elapsed_ms);
+  let removed = 0;
+  for (const gap of axis.gaps) {
+    if (gap.start >= end) break;
+    removed += Math.min(end, gap.end) - gap.start;
+  }
+  return Math.max(0, end - axis.started_at - removed);
+}
+
+// Apply the speed in effect during each interval. A switch during downtime
+// changes the weight on resume without counting the wait at either speed.
+export function serviceTierTimer(metadata, clock = at => at) {
+  const changes = (metadata.service_tier_history || []).map(entry => ({
+    at: Date.parse(entry.at), tier: entry.service_tier === 'fast' ? 'fast' : 'standard'
+  })).filter(entry => Number.isFinite(entry.at)).sort((a, b) => a.at - b.at);
+  const initial = changes[0]?.tier ?? (metadata.service_tier === 'fast' ? 'fast' : 'standard');
+  return (start, end) => {
+    let tier = initial, cursor = clock(start), duration = 0;
+    for (const change of changes) {
+      if (change.at <= start) { tier = change.tier; continue; }
+      if (change.at >= end) break;
+      const next = clock(change.at);
+      duration += (next - cursor) * (tier === 'fast' ? 2 : 1);
+      cursor = next;
+      tier = change.tier;
+    }
+    const weight = tier === 'fast' ? 2 : 1;
+    duration += Math.max(0, clock(end) - cursor) * weight;
+    return { weighted_duration_ms: duration, weight, service_tier: tier };
+  };
+}
+
 export function activeTimeReport(value, clocks) {
   const samples = value.samples || [], timestamps = samples.map(sample => sample.timestamp).filter(Number.isFinite).sort((a,b) => a-b);
   if (!timestamps.length) return value;
@@ -70,16 +104,13 @@ export function activeTimeReport(value, clocks) {
     if (prior && gap.start <= prior.end) { prior.end = Math.max(prior.end, gap.end); prior.inferred ||= gap.inferred; }
     else merged.push({ ...gap });
   }
-  const elapsed = at => {
-    let removed = 0;
-    for (const gap of merged) { if (gap.start >= at) break; removed += Math.min(at, gap.end) - gap.start; }
-    return Math.max(0, at - start - removed);
-  };
+  const axis = { started_at: start, elapsed_ms: end - start, gaps: merged };
+  const elapsed = at => activeTimeAt(axis, at);
   const active = clocks.some(clock => clock.boundaries);
   return { ...value,
     samples: samples.map(sample => ({ ...sample, active_ms: elapsed(sample.timestamp) })),
     compactions: (value.compactions || []).map(event => ({ ...event, active_ms: elapsed(event.timestamp) })),
-    time_axis: { kind: active ? 'active' : 'elapsed', active_ms: elapsed(end), elapsed_ms: end - start,
+    time_axis: { ...axis, kind: active ? 'active' : 'elapsed', active_ms: elapsed(end),
       excluded_ms: end - start - elapsed(end), interruption_count: merged.length,
       inferred_interruptions: merged.filter(gap => gap.inferred).length,
       basis: active ? 'Recorded stops, failures, restarts and retry waits are excluded. Unlogged exits are bounded by the last observed activity before restart. Active thinking and tool execution remain included.'

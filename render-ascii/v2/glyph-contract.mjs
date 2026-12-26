@@ -193,7 +193,7 @@ export function createDynamicGlyphCatalog({ cloneIdentities = [], weightlessIden
 }
 
 const FIXED_GLYPHS = new Map([
-  ["P", "P"], ["p", "p"], ["G", "G"], ["g", "g"]
+  ["P", "P"], ["p", "p"], ["G", "G"], ["g", "g"], ["◎", "◎"]
 ]);
 
 const LEGACY_HIDDEN_ASCII_GLYPHS = new Set(Array.from([
